@@ -86,6 +86,29 @@ async def test_export_pdfs_rate_limited(client, session, lead_project):
     assert codes[:10] == [200] * 10 and codes[10] == 429
 
 
+async def test_export_pdfs_check_mirrors_download_errors(
+    client, session, lead_project, monkeypatch
+):
+    """The UI preflight: 404 / 413 / 429 as JSON, 204 when the download would work,
+    and checking never consumes the download quota."""
+    url = f"/api/v1/projects/{lead_project.id}/export/pdfs"
+    await ensure_default_search(session, lead_project)
+    await session.commit()
+    r = await client.get(url + "/check")
+    assert (r.status_code, r.json()["detail"]) == (404, "no_pdf")
+    await _pdf_articles(session, lead_project, 2)
+    codes = [(await client.get(url + "/check")).status_code for _ in range(12)]
+    assert codes == [204] * 12
+    with monkeypatch.context() as m:
+        m.setattr("app.api.v1.export._ZIP32_MAX", 100)
+        r = await client.get(url + "/check")
+        assert (r.status_code, r.json()["detail"]) == (413, "zip_too_large")
+    for _ in range(10):
+        assert (await client.get(url)).status_code == 200
+    r = await client.get(url + "/check")
+    assert (r.status_code, r.json()["detail"]) == (429, "rate_limited")
+
+
 # --- /health ----------------------------------------------------------------------
 
 
@@ -164,6 +187,16 @@ async def test_import_cancel_marks_failed_and_restores_project(
     assert revoked == [("celery-1", {"terminate": True})]
 
 
+async def test_import_cancel_queued_crate_releases_project(client, session, lead_project, revoked):
+    """Crate import still queued: PROCESSING project, no job row yet."""
+    lead_project.status = ProjectStatus.PROCESSING
+    await session.commit()
+    r = await client.post(f"/api/v1/projects/{lead_project.id}/import/cancel")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"cancelled": 0, "status": "DRAFT"}
+    assert revoked == []
+
+
 async def test_import_cancel_409_without_running_job(client, lead_project, revoked):
     r = await client.post(f"/api/v1/projects/{lead_project.id}/import/cancel")
     assert r.status_code == 409
@@ -187,16 +220,6 @@ async def test_import_cancel_forbidden_for_annotator(client, session, lead_proje
 
 
 async def _invite_token(session, project, inviter, email="new@lab.fr", role="LEAD"):
-async def test_import_cancel_queued_crate_releases_project(client, session, lead_project, revoked):
-    """Crate import still queued: PROCESSING project, no job row yet."""
-    lead_project.status = ProjectStatus.PROCESSING
-    await session.commit()
-    r = await client.post(f"/api/v1/projects/{lead_project.id}/import/cancel")
-    assert r.status_code == 200, r.text
-    assert r.json() == {"cancelled": 0, "status": "DRAFT"}
-    assert revoked == []
-
-
     inv = await upsert_invitation(
         session, email, "fr", inviter.id, project_id=project.id, role=role
     )

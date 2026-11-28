@@ -46,6 +46,8 @@
     "unknownUser": "gelöschter Benutzer"
   },
   "errors": {
+    "noPdf": "Keine PDF in dieser Suche.",
+    "zipTooLarge": "Zu viele PDF für ein einziges Archiv: Exportieren Sie eine engere Suche oder das vollständige RO-Crate.",
     "leadRequired": "Nur die Projektleitung kann diese Aktion ausführen.",
     "questionLocked": "Diese Analyse hat bereits Ergebnisse: Erstellen Sie eine neue Analyse.",
     "generic": "Ein Fehler ist aufgetreten.",

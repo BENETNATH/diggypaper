@@ -293,3 +293,24 @@ describe("analyses-runs helpers (spec 2026-11-20-2 F2)", () => {
     }
   });
 });
+
+describe("nginx 429 (HTML body)", () => {
+  it("maps to the app's rate_limited message", async () => {
+    const original = global.fetch;
+    global.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 429,
+      statusText: "Too Many Requests",
+      json: async () => {
+        throw new SyntaxError("Unexpected token <");
+      },
+    })) as unknown as typeof fetch;
+    try {
+      const err = await login("a@b.fr", "x").catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(errorKey(err.detail)).toBe("errors.rateLimited");
+    } finally {
+      global.fetch = original;
+    }
+  });
+});

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useApiError } from "@/lib/errorMsg";
 import {
+  checkExportPdfs,
   crateDownloadUrl,
   CrateExport,
   exportPdfsUrl,
@@ -81,6 +82,19 @@ export function ExportMenu({
       setError(apiError(e));
     }
   }
+  async function downloadPdfs() {
+    setError(null);
+    try {
+      await checkExportPdfs(projectId, searchId);
+    } catch (e) {
+      setError(apiError(e));
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = exportPdfsUrl(projectId, searchId);
+    a.download = "";
+    a.click();
+  }
   const r = job?.result ?? {};
   const mb = r.size ? (r.size / 1048576).toFixed(1) : "?";
 
@@ -89,7 +103,7 @@ export function ExportMenu({
       <MenuItem href={exportUrl(projectId, searchId)} download>
         <span aria-hidden>⬇</span> {t("exportXlsx")}
       </MenuItem>
-      <MenuItem href={exportPdfsUrl(projectId, searchId)} download>
+      <MenuItem onClick={() => void downloadPdfs()}>
         <span aria-hidden>⬇</span> {t("exportPdfs")}
       </MenuItem>
       <MenuItem href={referencesUrl(projectId, "ris", status, answers, searchId, text, fulltext)} download>

@@ -383,6 +383,7 @@ _CENTRAL = struct.Struct("<4sHHHHHHIIIHHHHHII")
 _END = struct.Struct("<4sHHHHIIH")
 _DOS_TIME = (0, 0x0021)  # 1980-01-01 00:00:00, epoch du ZIP
 _ZIP32_MAX = 0xFFFFFFFF  # sans ZIP64 : offsets et tailles sur 32 bits
+EXPORT_PDFS_RATE_LIMIT = 10  # downloads / 15 min / user
 
 
 def _zip_member(name: str, data: bytes, offset: int) -> tuple[bytes, bytes]:
@@ -416,15 +417,9 @@ def _zip_member(name: str, data: bytes, offset: int) -> tuple[bytes, bytes]:
     return head + nb + data, central
 
 
-@router.get(
-    "/{project_id}/export/pdfs",
-    dependencies=[Depends(rate_limit_user("export_pdfs", 10))],
-)
-async def export_pdfs(
-    project_id: uuid.UUID, db: DbDep, user: UserDep, search: uuid.UUID | None = None
-) -> Response:
-    """ZIP des PDF conservés du lot, nommés comme le RO-Crate ; streaming paresseux
-    (un PDF chargé à la fois, rien n'est bufferisé en bloc). Zéro PDF → 404."""
+async def _pdf_zip_plan(db, project_id: uuid.UUID, user, search: uuid.UUID | None):
+    """(project, {article id: member name}) of the PDF ZIP; 404 without PDF, 413 beyond
+    what a ZIP without ZIP64 holds (32-bit offsets/sizes, 65,535 members)."""
     project = await _require_project_member(db, project_id, user)
     scope = await get_search(db, project, search)
     where = lot_condition(scope)
@@ -444,7 +439,6 @@ async def export_pdfs(
         raise HTTPException(status_code=404, detail="no_pdf")
     taken: set[str] = set()
     names = {a.id: references.pdf_filename(a, taken) for a in articles}
-    # Pas de ZIP64 : offsets/tailles sur 32 bits et 65 535 membres au plus.
     data_size = await db.scalar(
         select(func.sum(func.length(ArticleFile.data)))
         .join(Article, ArticleFile.article_id == Article.id)
@@ -457,6 +451,33 @@ async def export_pdfs(
     )
     if len(names) > 0xFFFF or zip_size > _ZIP32_MAX:
         raise HTTPException(status_code=413, detail="zip_too_large")
+    return project, names
+
+
+@router.get("/{project_id}/export/pdfs/check")
+async def export_pdfs_check(
+    project_id: uuid.UUID, db: DbDep, user: UserDep, search: uuid.UUID | None = None
+) -> Response:
+    """Same checks as the download, without the ZIP: the download is a plain link, its
+    404/413/429 would only show as a failed download — the UI calls this first."""
+    from app.api.ratelimit import is_rate_limited
+
+    await _pdf_zip_plan(db, project_id, user, search)
+    if is_rate_limited(f"export_pdfs:user:{user.id}", EXPORT_PDFS_RATE_LIMIT):
+        raise HTTPException(status_code=429, detail="rate_limited")
+    return Response(status_code=204)
+
+
+@router.get(
+    "/{project_id}/export/pdfs",
+    dependencies=[Depends(rate_limit_user("export_pdfs", EXPORT_PDFS_RATE_LIMIT))],
+)
+async def export_pdfs(
+    project_id: uuid.UUID, db: DbDep, user: UserDep, search: uuid.UUID | None = None
+) -> Response:
+    """ZIP des PDF conservés du lot, nommés comme le RO-Crate ; streaming paresseux
+    (un PDF chargé à la fois, rien n'est bufferisé en bloc). Zéro PDF → 404."""
+    project, names = await _pdf_zip_plan(db, project_id, user, search)
 
     async def stream():
         centrals: list[bytes] = []

@@ -46,6 +46,8 @@
     "unknownUser": "deleted user"
   },
   "errors": {
+    "noPdf": "No PDF in this search.",
+    "zipTooLarge": "Too many PDFs for a single archive: export a narrower search or the full RO-Crate.",
     "leadRequired": "Only a project lead can do this.",
     "questionLocked": "This analysis already has results: create a new analysis.",
     "generic": "Something went wrong.",

@@ -431,6 +431,8 @@ export function errorKey(detail: string | undefined): string | null {
   if (d.includes("not found")) return "errors.notFound";
   if (d === "conflict") return "errors.conflict";
   if (d === "rate_limited") return "errors.rateLimited";
+  if (d === "no_pdf") return "errors.noPdf";
+  if (d === "zip_too_large") return "errors.zipTooLarge";
   if (d === "search_without_criteria") return "errors.searchWithoutCriteria";
   return null;
 }
@@ -527,7 +529,8 @@ async function doRequest<T>(path: string, options?: RequestInit): Promise<T> {
     return new Promise<T>(() => {});
   }
   if (!resp.ok) {
-    let detail = resp.statusText;
+    // nginx's own 429 (auth limit_req) has an HTML body: same message as the app's.
+    let detail = resp.status === 429 ? "rate_limited" : resp.statusText;
     try {
       const body = await resp.json();
       detail = errorDetail(body) ?? detail;
@@ -1553,6 +1556,10 @@ export const exportUrl = (projectId: string, searchId?: string): string =>
 /** Download link for the ZIP of the search's stored PDFs (same auth/scoping as the xlsx). */
 export const exportPdfsUrl = (projectId: string, searchId?: string): string =>
   `${API_BASE}/projects/${projectId}/export/pdfs${qs({ search: searchId })}`;
+
+/** Download preflight: the ZIP is a plain link, its 404/413/429 would only show as a failed download. */
+export const checkExportPdfs = (projectId: string, searchId?: string): Promise<void> =>
+  request(`/projects/${projectId}/export/pdfs/check${qs({ search: searchId })}`);
 
 /** Stored-PDF route of one article (P-3): opens inline in a new tab. */
 export const articlePdfUrl = (projectId: string, articleId: string): string =>
