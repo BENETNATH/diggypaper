@@ -49,6 +49,16 @@ def _clean_ratelimit():
     _reset_ratelimit()
 
 
+@pytest.fixture(autouse=True)
+def _no_eager_vectorize(monkeypatch):
+    """Imports/watches enqueue vectorize_task.delay. Eager mode would run it on the
+    caller's running event loop, where its asyncio.run fails silently (RuntimeWarning
+    "coroutine never awaited"). Tests that check the call patch .delay themselves."""
+    from app.tasks.vectorize import vectorize_task
+
+    monkeypatch.setattr(vectorize_task, "delay", lambda *a, **kw: None)
+
+
 @pytest.fixture
 async def engine():
     eng = create_async_engine(

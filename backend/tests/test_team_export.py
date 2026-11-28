@@ -993,7 +993,7 @@ async def test_export_neutralizes_formula_in_model_version_columns(client, sessi
 
 
 async def test_export_ris_bib_model_version_cannot_inject_fields(client, session, lead_project):
-    """Third-party version `}\r\nTY  - JOUR` (imported crate): a single N1 line in RIS (no
+    r"""Third-party version `}\r\nTY  - JOUR` (imported crate): a single N1 line in RIS (no
     false record), balanced BibTeX braces; same with a trailing `\`."""
     # R9: no auto-created default search — the export resolves it explicitly
     await ensure_default_search(session, lead_project)
@@ -1025,7 +1025,7 @@ async def test_export_ris_bib_model_version_cannot_inject_fields(client, session
 
 
 def test_bibtex_note_ending_with_backslash_stays_balanced():
-    """A trailing `\` in a note would escape the closing brace: backslashes are removed."""
+    r"""A trailing `\` in a note would escape the closing brace: backslashes are removed."""
     import uuid
     from types import SimpleNamespace
 
