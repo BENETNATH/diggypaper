@@ -691,7 +691,10 @@ ruff check . && ruff format .
 #   ci.yml      — backend (ruff, pytest) + frontend (tsc, lint, jest, build)
 #   harness.yml — gate tests + commit-convention check
 #   release.yml — GitHub release from backend/VERSION
-# Python dependencies frozen in backend/constraints.txt (used by the image and the CI).
+# Python dependencies frozen in backend/constraints.txt (used by the image and the CI);
+# uv.lock must agree (CI check). Dependabot PRs only bump uv.lock: on the PR branch run
+#   cd backend && python3 ../scripts/check_lock_constraints.py --fix
+# and commit constraints.txt.
 
 # Frontend
 cd frontend
