@@ -26,10 +26,39 @@ jobs:
       - run: pip install -c constraints.txt -e ".[dev]"
       - run: ruff check .
       - run: ruff format --check .
-      - run: pip install bandit
+      - run: pip install bandit==1.9.4
       # -ll: fail on Medium+ severity (the 9 Low findings are accepted)
       - run: bandit -r app -ll
       - run: pytest -q
+
+  # The tests build the schema with create_all on SQLite: only this job plays the Alembic
+  # chain (and the advisory lock of env.py) on the production database image.
+  migrations:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+    env:
+      DATABASE_URL: postgresql+asyncpg://postgres:ci@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/constraints.txt
+      - run: pip install -c constraints.txt -e .
+      - run: alembic upgrade head
+      # downgrade path of the latest migration, then back up
+      - run: alembic downgrade -1 && alembic upgrade head
 
   frontend:
     runs-on: ubuntu-24.04
