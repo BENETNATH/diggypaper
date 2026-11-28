@@ -161,39 +161,50 @@ async def test_stale_running_import_failed_and_project_released(session, factory
     old_p, new_p, full_p = [await _project(session) for _ in range(3)]
     session.add(Article(project_id=full_p.id, title="a"))
     now = datetime.now(UTC)
+    stale = now - timedelta(hours=7)
     old = ImportJob(
-        project_id=old_p.id,
-        query="q",
-        status=ImportJobStatus.RUNNING,
-        created_at=now - timedelta(hours=30),
+        project_id=old_p.id, query="q", status=ImportJobStatus.RUNNING, updated_at=stale
     )
     full = ImportJob(
-        project_id=full_p.id,
-        query="q",
-        status=ImportJobStatus.RUNNING,
-        created_at=now - timedelta(hours=30),
+        project_id=full_p.id, query="q", status=ImportJobStatus.RUNNING, updated_at=stale
     )
-    fresh = ImportJob(project_id=new_p.id, query="q", status=ImportJobStatus.RUNNING)
-    # full-text completion: never locks the project, may legitimately run > 24 h
+    # started days ago but still progressing: alive (age alone is not "stuck")
     long_ft = ImportJob(
         project_id=new_p.id,
         query="q",
         kind="fulltext",
         status=ImportJobStatus.RUNNING,
-        created_at=now - timedelta(hours=30),
+        created_at=now - timedelta(days=2),
+        updated_at=now - timedelta(minutes=5),
     )
-    session.add_all([old, full, fresh, long_ft])
+    session.add_all([old, full, long_ft])
     await session.commit()
     async with factory() as s:
         assert await fail_stale_imports(s, now) == 2
     async with factory() as s:
         assert (await s.get(ImportJob, old.id)).status == ImportJobStatus.FAILED
         assert "rerun" in (await s.get(ImportJob, old.id)).error
-        assert (await s.get(ImportJob, fresh.id)).status == ImportJobStatus.RUNNING
         assert (await s.get(ImportJob, long_ft.id)).status == ImportJobStatus.RUNNING
         assert (await s.get(Project, old_p.id)).status == ProjectStatus.DRAFT
         assert (await s.get(Project, full_p.id)).status == ProjectStatus.FROZEN
         assert (await s.get(Project, new_p.id)).status == ProjectStatus.PROCESSING
+
+
+async def test_import_progress_bumps_updated_at(session):
+    p = await _project(session)
+    job = ImportJob(
+        project_id=p.id,
+        query="q",
+        status=ImportJobStatus.RUNNING,
+        updated_at=datetime.now(UTC) - timedelta(hours=7),
+    )
+    session.add(job)
+    await session.commit()
+    before = job.updated_at
+    job.result_json = {"phase": "importing", "done": 1, "total": 2}
+    await session.commit()
+    await session.refresh(job)
+    assert job.updated_at.replace(tzinfo=None) > before.replace(tzinfo=None)
 
 
 # --- 10. Orphan files -------------------------------------------------------

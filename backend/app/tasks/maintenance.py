@@ -8,7 +8,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import maintenance
@@ -20,11 +20,10 @@ from app.tasks.inference import _make_mailer
 
 logger = logging.getLogger(__name__)
 
-#: An import still RUNNING after this long is dead (OOM-killed child: no ``finally``, no
-#: restart recovery) — beyond the broker's 24 h visibility timeout anyway. ImportJob has
-#: no progress timestamp, so its age stands in for "no progress".
-# ponytail: age, not last progress; add a heartbeat column if an import may exceed 24 h
-STALE_IMPORT_HOURS = 24
+#: A RUNNING import without progress (``updated_at``, bumped by every progress commit,
+#: at most one batch apart) for this long is dead: OOM-killed child, no ``finally``, no
+#: restart recovery.
+STALE_IMPORT_HOURS = 6
 STALE_IMPORT = "Interrupted (no progress for too long): please rerun the import."
 
 #: Files left by a SIGKILL/OOM (the task's ``finally`` never ran): ``*.part`` exports and
@@ -36,7 +35,7 @@ UPLOAD_ORPHAN_HOURS = 72
 
 
 async def fail_stale_imports(session: AsyncSession, now: datetime | None = None) -> int:
-    """RUNNING imports older than STALE_IMPORT_HOURS → FAILED; their project becomes
+    """RUNNING imports without progress for STALE_IMPORT_HOURS → FAILED; their project becomes
     importable again (same rule as the worker restart recovery)."""
     now = now or datetime.now(UTC)
     projects = (
@@ -45,10 +44,7 @@ async def fail_stale_imports(session: AsyncSession, now: datetime | None = None)
                 update(ImportJob)
                 .where(
                     ImportJob.status == ImportJobStatus.RUNNING,
-                    # full-text completion never locks the project (no PROCESSING) and
-                    # may legitimately exceed the threshold on a large corpus.
-                    or_(ImportJob.kind.is_(None), ImportJob.kind != "fulltext"),
-                    ImportJob.created_at < now - timedelta(hours=STALE_IMPORT_HOURS),
+                    ImportJob.updated_at < now - timedelta(hours=STALE_IMPORT_HOURS),
                 )
                 .values(status=ImportJobStatus.FAILED, error=STALE_IMPORT, completed_at=now)
                 .returning(ImportJob.project_id)

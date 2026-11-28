@@ -329,6 +329,7 @@ def test_import_job_columns():
         "error",
         "created_at",
         "completed_at",
+        "updated_at",
         "created_by",
     }
     assert c["id"].primary_key

@@ -871,6 +871,10 @@ class ImportJob(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Bumped by every progress commit: the stuck-import sweep reads "no progress since".
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
     project: Mapped["Project | None"] = relationship(back_populates="import_jobs")
 
