@@ -178,7 +178,7 @@
     "stopConfirm": "¿Detener el análisis en curso?",
     "importStopTitle": "Detener la importación (los artículos ya importados se conservan)",
     "importStopConfirm": "¿Detener la importación en curso? Los artículos ya importados se conservan.",
-    "importStopFailed": "La importación aún no ha comenzado (en cola): inténtelo de nuevo en un momento.",
+    "importStopFailed": "No hay ninguna importación en curso: probablemente acaba de terminar.",
     "kpiArticles": "Artículos",
     "kpiFulltext": "Texto completo",
     "kpiAnalysed": "Analizados",

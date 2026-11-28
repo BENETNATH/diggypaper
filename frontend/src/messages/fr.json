@@ -178,7 +178,7 @@
     "stopConfirm": "Arrêter l'analyse en cours ?",
     "importStopTitle": "Arrêter l'import (les articles déjà importés sont conservés)",
     "importStopConfirm": "Arrêter l'import en cours ? Les articles déjà importés sont conservés.",
-    "importStopFailed": "L'import n'a pas encore démarré (en file d'attente) : réessayez dans un instant.",
+    "importStopFailed": "Aucun import en cours : il vient sans doute de se terminer.",
     "kpiArticles": "Articles",
     "kpiFulltext": "Texte intégral",
     "kpiAnalysed": "Analysés",

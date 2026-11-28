@@ -178,7 +178,7 @@
     "stopConfirm": "Laufende Analyse stoppen?",
     "importStopTitle": "Import stoppen (bereits importierte Artikel bleiben erhalten)",
     "importStopConfirm": "Laufenden Import stoppen? Bereits importierte Artikel bleiben erhalten.",
-    "importStopFailed": "Der Import hat noch nicht begonnen (in der Warteschlange): bitte gleich erneut versuchen.",
+    "importStopFailed": "Kein Import läuft: er wurde vermutlich gerade beendet.",
     "kpiArticles": "Artikel",
     "kpiFulltext": "Volltext",
     "kpiAnalysed": "Analysiert",

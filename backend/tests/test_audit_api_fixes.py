@@ -187,6 +187,16 @@ async def test_import_cancel_forbidden_for_annotator(client, session, lead_proje
 
 
 async def _invite_token(session, project, inviter, email="new@lab.fr", role="LEAD"):
+async def test_import_cancel_queued_crate_releases_project(client, session, lead_project, revoked):
+    """Crate import still queued: PROCESSING project, no job row yet."""
+    lead_project.status = ProjectStatus.PROCESSING
+    await session.commit()
+    r = await client.post(f"/api/v1/projects/{lead_project.id}/import/cancel")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"cancelled": 0, "status": "DRAFT"}
+    assert revoked == []
+
+
     inv = await upsert_invitation(
         session, email, "fr", inviter.id, project_id=project.id, role=role
     )

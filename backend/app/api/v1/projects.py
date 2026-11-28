@@ -696,7 +696,9 @@ async def cancel_import(project_id: uuid.UUID, db: DbDep, user: UserDep) -> dict
         .scalars()
         .all()
     )
-    if not jobs:
+    # No job row but PROCESSING: crate import still queued (its task creates the job and
+    # bails out on a released project, cf. tasks.crate_import).
+    if not jobs and project.status != ProjectStatus.PROCESSING:
         raise HTTPException(status_code=409, detail="no import in progress")
     now = datetime.now(UTC)
     for job in jobs:

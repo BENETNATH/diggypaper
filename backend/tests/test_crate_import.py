@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import crate_import as ci
@@ -732,3 +732,19 @@ def test_crate_source_cannot_inject_ris_records():
     out = to_ris([art])
     assert out.count("TY  - ") == 1
     assert out.count("ER  - ") == 1
+
+
+async def test_crate_import_cancelled_while_queued_is_skipped(engine, session, tmp_path):
+    """POST /import/cancel released the project before the task started: no restore."""
+    path = tmp_path / "queued.zip"
+    path.write_bytes(b"not read")
+    new = Project(title="Cancelled", status=ProjectStatus.DRAFT)
+    session.add(new)
+    await session.commit()
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    assert await _import_crate(str(new.id), str(path), "", session_factory=factory) == {}
+    assert not path.exists()  # the uploaded zip is still removed
+    jobs = await session.scalar(
+        select(func.count()).select_from(ImportJob).where(ImportJob.project_id == new.id)
+    )
+    assert jobs == 0

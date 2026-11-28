@@ -8,6 +8,7 @@ import uuid
 from datetime import UTC, datetime
 
 from celery import current_task
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crate_import as ci
@@ -74,6 +75,14 @@ async def _import_crate(
             project = await session.get(Project, uuid.UUID(project_id))
             if project is None:
                 raise LookupError(f"project not found: {project_id}")
+            # Cancelled while queued (POST /import/cancel released the project), or another
+            # import took over meanwhile: the crate project is no longer ours to fill.
+            started = await session.scalar(
+                select(ImportJob.id).where(ImportJob.project_id == project.id).limit(1)
+            )
+            if project.status != ProjectStatus.PROCESSING or started is not None:
+                logger.info("crate import skipped: project %s cancelled", project_id)
+                return {}
             job = ImportJob(
                 project_id=project.id,
                 query="RO-Crate",
