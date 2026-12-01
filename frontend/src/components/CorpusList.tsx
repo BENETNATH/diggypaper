@@ -8,6 +8,7 @@ import { useApiError } from "@/lib/errorMsg";
 import { Button } from "@/components/ui/Button";
 import { CopyButton } from "@/components/CopyButton";
 import { PdfDropzone } from "@/components/PdfDropzone";
+import { SemanticSearchBox } from "@/components/SemanticSearchBox";
 import { EmptyState, ErrorBanner, Skeleton } from "@/components/ui/Feedback";
 
 const PER_PAGE = 50;
@@ -195,6 +196,11 @@ export function CorpusList({
           </Link>
         </div>
       )}
+
+      {/* spec 2026-12-01-rag-access-sans-analyse R1: the corpus index is a project-level
+          API — the semantic box does not wait for an analysis. Same component as the
+          results view; it carries its own index states (in flight / not indexed / indexed). */}
+      <SemanticSearchBox projectId={projectId} isLead={isLead} />
 
       <div className="flex flex-wrap gap-2">
         <input

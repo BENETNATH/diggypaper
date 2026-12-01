@@ -45,6 +45,13 @@ jest.mock("next/link", () => ({
       children
     ),
 }));
+// spec 2026-12-01-rag-access-sans-analyse R1: the placement is asserted against a stub —
+// the box's own behaviour is covered in SemanticSearchBox.test.tsx.
+jest.mock("@/components/SemanticSearchBox", () => ({
+  SemanticSearchBox: ({ projectId, isLead }: { projectId: string; isLead: boolean }) => (
+    <div data-testid="semantic-box" data-project={projectId} data-lead={String(isLead)} />
+  ),
+}));
 const rowLinkClicks = () => (window as unknown as { __rowLinkClicks?: number }).__rowLinkClicks;
 const setRowLinkClicks = (n: number) => {
   (window as unknown as { __rowLinkClicks?: number }).__rowLinkClicks = n;
@@ -296,5 +303,31 @@ describe("CorpusList — PDF drop zone & copy (spec 2026-11-21)", () => {
     setRowLinkClicks(0);
     fireEvent.click(screen.getByRole("link", { name: "PubMed" }));
     expect(rowLinkClicks()).toBe(0);
+  });
+});
+
+// spec 2026-12-01-rag-access-sans-analyse R1: the semantic search box appears in the
+// corpus-without-analysis state, between the CTA band and the quick-search row.
+describe("CorpusList — semantic search box (spec 2026-12-01-rag-access)", () => {
+  it("renders the box with the project and lead context", async () => {
+    mount();
+    const box = await screen.findByTestId("semantic-box");
+    expect(box).toHaveAttribute("data-project", "p1");
+    expect(box).toHaveAttribute("data-lead", "true");
+  });
+
+  it("renders the box for a member (lead=false)", async () => {
+    mount({ isLead: false });
+    const box = await screen.findByTestId("semantic-box");
+    expect(box).toHaveAttribute("data-lead", "false");
+  });
+
+  it("sits after the CTA band and before the quick-search input (placement)", async () => {
+    mount();
+    const box = await screen.findByTestId("semantic-box");
+    const cta = await screen.findByRole("link", { name: /corpusCtaAction/ });
+    const quick = screen.getByRole("searchbox");
+    expect(cta.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(box.compareDocumentPosition(quick) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

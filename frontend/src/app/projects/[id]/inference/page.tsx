@@ -647,7 +647,21 @@ function AnalyseContent() {
             }
           />
         ) : (
-          <CorporaEmpty projectId={projectId} articleCount={articleCount} isLead={isLead} onNew={isLead ? () => setCreateOpen(true) : undefined} />
+          <>
+            <CorporaEmpty projectId={projectId} articleCount={articleCount} isLead={isLead} onNew={isLead ? () => setCreateOpen(true) : undefined} />
+            {/* spec 2026-12-01-rag-access-sans-analyse R2: the corpus chat is a project-level
+                endpoint (search_id optional) — it does not wait for an analysis either.
+                Collapsed by default (spec clarte-3 R3); the panel carries its own index
+                states, and searches=[] hides the mode/scope selectors (corpus mode only). */}
+            <details className="scroll-mt-4 rounded-xl bg-surface p-4 shadow-sm">
+              <summary className="cursor-pointer select-none text-base font-semibold text-foreground">
+                {t("chatTitle")}
+              </summary>
+              <div className="mt-3">
+                <ChatRagPanel projectId={projectId} models={models} isLead={isLead} searches={[]} />
+              </div>
+            </details>
+          </>
         )}
         {createPanel}
       </div>
