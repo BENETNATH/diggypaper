@@ -1,6 +1,34 @@
 # Backlog
 
-Mise à jour : 2026-11-20. Commits cités : `git log --oneline`.
+Mise à jour : 2026-12-01. Commits cités : `git log --oneline`.
+
+## Corrigé le 2026-12-01
+
+- **Options collées / doubles espaces d'un PDF** (bug 2026-12-01) : des options
+  collées depuis un PDF portaient des espaces multiples et des mots collés
+  (« generationofasimulationmodel »), bloquant la confirmation humaine de la
+  réponse du modèle (422 « one of […] » + page effondrée). Trois couches :
+  normalisation des options à la définition (`check_fields`, `_norm_ws` dans
+  `backend/app/schema.py`), validation des décisions et ré-orthographe
+  insensibles aux séquences d'espaces (`validate_decision`, `_option_spelling` —
+  la casse reste stricte pour les réponses humaines), et le rejet est affiché
+  en bandeau inline (formulaire modifiable, plus d'effondrement de page —
+  `submitError` distinct de `error` sur l'annotate). Frontend : les options sont
+  nettoyées à la saisie (blur, `cleanOptions` dans `frontend/src/lib/schema.ts`
+  + `QuestionEditor`) ; la base staging a été nettoyée (script v2, objets neufs
+  pour le dirty tracking SQLAlchemy JSONB).
+- **Extraits de preuve affichés deux fois en relecture** (bug 2026-12-01) : les
+  quotes du modèle étaient rendues en puces sous le champ (spec P-5 abrogée)
+  ET dans le bloc « Evidence quotes » — les puces sont supprimées ; il reste un
+  seul bloc, éditable (× supprime, clic = surlignage dans le document, ajout
+  possible). Maquette `specs/mockups/2026-12-01-evidence-dedup/`.
+- **Parallélisme par lead** (spec `2026-12-01-parallelisme-par-lead`) : verrou
+  Celery par clé API modèle (`model_lock_identifier`) — des leads différents
+  tournent en parallèle sur des clés différentes, la même clé est toujours
+  sérialisée (sentinelle `key:none` = infra partagée, sérialisée). Nouvelle
+  colonne `model_api_key_hash` sur `model_registry` (migration 0046) — la clé
+  n'est stockée que hachée. Audit sécurité GO, déployé staging, tests verts
+  (1391 backend / 540 frontend).
 
 ## Corrigé le 2026-11-19
 
@@ -25,8 +53,8 @@ Mise à jour : 2026-11-20. Commits cités : `git log --oneline`.
   déjà démarré termine. Les prédictions déjà produites sont conservées (`eb2af94`).
 - **Chat SSE : cap total sur la réponse streamée** (NV run-4 « accumulation sans
   borne ») : bornes taille totale (200 k caractères) et durée totale (600 s) dans
-  le moteur de streaming ; dépassement → event SSE `error` propre, pas d'accumulation
-  illimitée dans le conteneur API (`9a9d05b`).
+  le moteur de streaming ; dépassement → event SSE `error` propre, pas
+  d'accumulation illimitée dans le conteneur API (`9a9d05b`).
 
 ## Corrigé le 2026-10-30
 
@@ -59,38 +87,57 @@ Mise à jour : 2026-11-20. Commits cités : `git log --oneline`.
   (projet orphelin) devient « sans auteur » pour ne plus collisionner avec le droit
   de créer des projets.
 
-## État (2026-10-30)
+## État (2026-12-01)
 
 - **Multi-sources : phases 1–4 terminées** (PubMed, Europe PMC, OpenAlex, HAL ;
   sélecteur de source en UI, dédoublonnage DOI inter-sources, exports conformes).
-- **Validation E2E Ollama local : acquise** (2026-10-30, qwen3:1.7b) — la section
-  validation du manuscrit (claim RGPD/100 % local) est débloquée.
+- **Réorganisation corpus/analyses : terminée** (specs `2026-11-20-analyses-runs-1/-2`,
+  maquette validée 2026-11-20) : corpus de questions (Search) séparés des
+  analyses/runs (InferenceJob + `name` + `definition_hash` figée, écraser,
+  supprimer, `?run=` sur les résultats).
+- **RAG sans analyse** (spec `2026-12-01-rag-access-sans-analyse`, `018e515`) :
+  la recherche sémantique + le chat RAG sont accessibles sans lancer d'analyse.
+- **Import connecteur avec barre de progression** (`d52c61b`, XHR onprogress) ;
+  connecteur fichiers ALURES (`1b47581`, spec 2026-11-30).
 - Timeout inférence paramétrable, warm-up anti cold start, ordre des PMIDs,
   suppression des poids Ollama, lock par modèle + file visible, bornes date
   d'import : corrigés (2026-10-27 → 29 ; specs `2026-10-2*` et `git log`).
-- **Réorganisation corpus/analyses** (specs `2026-11-20-analyses-runs-1/-2`,
-  maquette validée 2026-11-20) : en cours — corpus de questions (Search) séparés
-  des analyses/runs (InferenceJob + `name` + `definition_hash` figée, écraser,
-  supprimer, `?run=` sur les résultats). Run backend lancé le 2026-11-20.
 
 ## Bugs / gaps connus
 
 1. **HAL : fichiers non-PDF (TEI, HTML) non extraits** — shortcut documenté dans
    `backend/app/hal/__init__.py` : la notice reste en résumé seul (comme un article
-   sans copie ouverte). Le fichier principal HAL est écrasamment du PDF (vérifié
+   sans copie ouverte). Le fichier principal HAL est écrasant du PDF (vérifié
    2026-10-30) ; extracteur à écrire seulement si un corpus réel en dépend.
-
-(2. « Fenêtre de réécriture DNS sortante non fermée » — corrigé le 2026-11-19 :
-épinglage de l'IP validée sur tout l'appel, see section ci-dessus.)
 
 ## Évolutions prévues
 
-1. **Questions conditionnelles (skip logic)** — analyse de faisabilité
+1. **PRISMA 2020 strict + critères d'exclusion** (spec + plan prêts le
+   2026-12-01, `specs/2026-12-01-prisma-criteres-exclusion{,-plan}.md`, à
+   implémenter — **en une passe avec le point 2**, plan unifié
+   `specs/2026-12-01-prisma-skip-logic-plan.md`) : PRISMA 2020 standard mais adapté à la réalité de l'outil —
+   l'analyse porte sur l'ensemble des documents du lot, **y compris les
+   abstracts** (la décision d'inclure/exclure reste à l'utilisateur, fondée sur
+   le périmètre `text_sections` déjà choisi à la création de la recherche — pas
+   d'exclusion automatique d'emblée). Critères d'exclusion définissables par
+   recherche, soit à la création des questions soit a posteriori sur les
+   réponses ; le champ « Critère de classement » ne doit s'afficher qu'en mode
+   benchmark (demande user). MD-2 : un seul choix par critère en v1. Maquettes
+   PRISMA validées (variant A n=0, variant B n=70). C'est aussi le
+   « rapport piloté par certaines réponses, trop hardcodé » (demande
+   user 2026-12-01, « FIGMA » = PRISMA) : les compteurs du diagramme
+   deviennent le reflet des décisions déclarées (périmètre texte, critères
+   d'exclusion, réponses).
+2. **Questions conditionnelles (skip logic)** — analyse de faisabilité
    validée le 2026-11-20, **aucune migration de données** (les champs sont du
-   JSONB dans `Search.fields`). Un champ porte `condition: {field, equals}` ;
-   le champ référencé doit être défini avant (évaluation transitive dans
-   l'ordre des champs, pas de cycle). Décisions arbitrées :
-   (1) v1 = égalité sur un seul champ antérieur, booléen/choice uniquement ;
+   JSONB dans `Search.fields`). Un champ porte `condition: {field, op,
+   value}` (boolean `eq`, choice `in` une ou plusieurs options, integer
+   `<`/`=`/`>` — étendu 2026-12-01) ; le champ référencé doit être défini
+   avant (évaluation transitive dans l'ordre des champs, pas de cycle).
+   Décisions arbitrées :
+   (1) v1 = une condition sur un seul champ antérieur, source
+   boolean/choice/integer (2026-12-01 : multi-options choice = disjonction,
+   comparaisons integer) ;
    (2) `primary` (critère d'auto-accept) interdit sur un champ conditionnel ;
    (3) tolérance modèle : une valeur rendue alors que la condition n'est pas
    remplie est conservée ; (4) filtre « non posée » dans les résultats → v2.
@@ -99,9 +146,12 @@ Mise à jour : 2026-11-20. Commits cités : `git log --oneline`.
    la condition est remplie, `QuestionEditor` (sélecteur de condition),
    relecture masquant le champ quand la condition n'est pas remplie, i18n
    4 langues. Le tableau de résultats rend déjà « — » pour une valeur absente
-   (`ResultsTable.tsx`). Séquençage : **après** la réorganisation
-   corpus/analyses (réécriture de QuestionEditor) ; spec + maquette
-   QuestionEditor à faire ensuite.
+   (`ResultsTable.tsx`). Séquençage : la dépendance (réorganisation
+   corpus/analyses) est terminée — spec + plan prêts le 2026-12-01
+   (`specs/2026-12-01-questions-conditionnelles{,-plan}.md`, maquette
+   `specs/mockups/2026-12-01-questions-conditionnelles/`) : maquette à
+   valider, puis implémenter **en une passe avec le lot PRISMA** (plan
+   unifié `specs/2026-12-01-prisma-skip-logic-plan.md`).
 
 ## Contexte publication
 
@@ -111,6 +161,7 @@ Mise à jour : 2026-11-20. Commits cités : `git log --oneline`.
 - Journals cibles (Couperin) : RSM (0 €, CUP illimité) n°1, SysRevs n°2 (fit exact).
 
 ## À arbitrer (2026-11-21)
+
 - **Benchmarks blind : l'existence d'un run blind reste visible en liste**
   (`GET /projects/{id}/benchmarks`) — métadonnées (`models_tested`, `variants`,
   `options`, `progress`, `errors_total`) mais aucun score ni décision par
@@ -120,6 +171,7 @@ Mise à jour : 2026-11-20. Commits cités : `git log --oneline`.
   `search.kind` (1 endpoint) + tests.
 
 ## À arbitrer (2026-11-20)
+
 - **Refresh full-text « Relancer la recherche du texte intégral » : membre ou lead ?**
   `search_fulltext` (annotations.py:182) n'exige que le rôle MEMBRE (rate-limit 10),
   comportement existant depuis e521e05 ; l'UI scopée l'expose déjà à tous les membres.
