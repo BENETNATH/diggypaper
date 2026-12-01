@@ -213,6 +213,102 @@ async def test_list_articles_filters_by_answers(client, session, lead_project):
     assert "fulltext_source" in item  # P-3 : le lien PDF de la fiche en a besoin
 
 
+async def test_list_articles_filters_multichoice_and_integer(client, session, lead_project):
+    """spec 2026-11-30 R7: multichoice = « contient l'option » (ordre du stock
+    sans effet, human-wins conservé) ; integer = égalité exacte."""
+    import json
+
+    lead_project.fields = [
+        {"key": "animals", "label": "Animals", "type": "multichoice", "options": ["RAT", "RABBIT"]},
+        {"key": "days", "label": "Days", "type": "integer"},
+    ]
+    session.add(lead_project)
+    await ensure_default_search(session, lead_project)
+    arts = {}
+    for pmid, dec in (
+        ("1", {"animals": ["RAT", "RABBIT"], "days": 5}),
+        ("2", {"animals": ["RABBIT"], "days": 5}),
+        ("3", {"animals": ["RAT"], "days": 7}),
+    ):
+        a = Article(project_id=lead_project.id, pmid=pmid, doi=f"10/{pmid}")
+        session.add(a)
+        await session.flush()
+        session.add(
+            ArticlePrediction(
+                article_id=a.id,
+                model_used="m",
+                decision_json=dec,
+                confidence_score=0.9,
+                status=PredictionStatus.AUTO_ACCEPTED,
+            )
+        )
+        arts[pmid] = a
+    await session.commit()
+
+    base = f"/api/v1/projects/{lead_project.id}/articles"
+
+    async def pmids(**flt):
+        r = await client.get(base, params={"answers": json.dumps(flt)})
+        assert r.status_code == 200, r.text
+        return sorted(i["pmid"] for i in r.json()["items"])
+
+    assert await pmids(animals="RAT") == ["1", "3"]
+    assert await pmids(animals="RABBIT") == ["1", "2"]
+    assert await pmids(animals="MOUSE") == []
+    assert await pmids(animals="RA") == []  # sous-option = pas de faux positif
+    assert await pmids(days=5) == ["1", "2"]
+    assert await pmids(days=7) == ["3"]
+    assert await pmids(days="5") == ["1", "2"]
+    # human-wins : la réannotation remplace la prédiction
+    r = await client.post(f"{base}/{arts['3'].id}/annotation", json={"animals": ["RAT"], "days": 9})
+    assert r.status_code == 201
+    assert await pmids(days=9) == ["3"]
+    assert await pmids(days=7) == []
+    assert await pmids(animals="RABBIT") == ["1", "2"]
+
+
+async def test_list_articles_filter_multichoice_special_chars(client, session, lead_project):
+    """spec 2026-11-30 R7: option contenant ``%`` et ``"`` — échappée pour le
+    motif SQL (ni injection du motif LIKE, ni faux positif)."""
+    import json
+
+    opt = 'RAT%""'  # % et guillemets JSON dans la valeur stockée
+    lead_project.fields = [
+        {"key": "species", "label": "Species", "type": "multichoice", "options": [opt, "LAB"]},
+    ]
+    session.add(lead_project)
+    await ensure_default_search(session, lead_project)
+    for pmid, dec in (
+        ("1", {"species": [opt]}),
+        ("2", {"species": ["LAB"]}),
+        ("3", {"species": [opt, "LAB"]}),
+    ):
+        a = Article(project_id=lead_project.id, pmid=pmid, doi=f"10/{pmid}")
+        session.add(a)
+        await session.flush()
+        session.add(
+            ArticlePrediction(
+                article_id=a.id,
+                model_used="m",
+                decision_json=dec,
+                confidence_score=0.9,
+                status=PredictionStatus.AUTO_ACCEPTED,
+            )
+        )
+    await session.commit()
+    base = f"/api/v1/projects/{lead_project.id}/articles"
+
+    async def pmids(**flt):
+        r = await client.get(base, params={"answers": json.dumps(flt)})
+        assert r.status_code == 200, r.text
+        return sorted(i["pmid"] for i in r.json()["items"])
+
+    assert await pmids(species=opt) == ["1", "3"]  # match exact, % et " échappés
+    assert await pmids(species="LAB") == ["2", "3"]
+    assert await pmids(species="%") == []  # % seul = mot, pas wildcard
+    assert await pmids(species="RAT") == []  # sous-chaine = pas de faux positif
+
+
 async def test_export_ro_crate_async(
     client, engine, session, lead_project, mock_mailer, monkeypatch, tmp_path
 ):
@@ -952,6 +1048,40 @@ async def test_export_ris_bib_notes_mention_model_and_version(client, session, l
     assert any("version not recorded" in n for n in n1)
     bib = (await client.get(f"{base}/export.bib")).text
     assert DIGEST_BIG in bib and "qwen3:8b" in bib
+
+
+async def test_export_notes_render_multichoice_list(client, session, lead_project):
+    """spec 2026-11-30 R8: notes PRISMA — liste affichée « A, B » (même helper
+    que render_response, pas de repr Python dans l'export)."""
+    lead_project.fields = [
+        {"key": "animals", "label": "Animals", "type": "multichoice", "options": ["RAT", "RABBIT"]},
+        {"key": "days", "label": "Days", "type": "integer"},
+    ]
+    session.add(lead_project)
+    await ensure_default_search(session, lead_project)
+    a = Article(project_id=lead_project.id, pmid="1", doi="10.1/1")
+    session.add(a)
+    await session.flush()
+    session.add(
+        ArticlePrediction(
+            article_id=a.id,
+            model_used="Big",
+            decision_json={"animals": ["RAT", "RABBIT"], "days": 5},
+            confidence_score=0.9,
+            status=PredictionStatus.AUTO_ACCEPTED,
+        )
+    )
+    await session.commit()
+    base = f"/api/v1/projects/{lead_project.id}"
+    ris = (await client.get(f"{base}/export.ris")).text
+    n1 = [line for line in ris.splitlines() if line.startswith("N1  - ")]
+    assert len(n1) == 1
+    assert "Animals: RAT, RABBIT" in n1[0] and "Days: 5" in n1[0]
+    assert "['RAT'" not in n1[0]  # pas de repr Python
+    wb = load_workbook(io.BytesIO((await client.get(f"{base}/export.xlsx")).content))
+    rows = list(wb["Results"].values)
+    head, first = rows[0], rows[1]
+    assert first[head.index("AI · Animals")] == "RAT\nRABBIT"  # _cell inchangé (\n join)
 
 
 async def test_export_neutralizes_formula_in_model_version_columns(client, session, lead_project):

@@ -411,6 +411,21 @@ def test_render_response_partial_and_missing_conf():
     assert text == "Modèle rongeur : Non"
 
 
+def test_render_response_multichoice_joined():
+    """spec 2026-11-30 R8: liste → éléments concaténés « , » (pas de repr Python)."""
+    from app.result_text import render_response
+
+    text = render_response(
+        {"animals": ["RAT", "RABBIT"], "days": 5},
+        None,
+        [
+            {"key": "animals", "label": "Modèle"},
+            {"key": "days", "label": "Durée"},
+        ],
+    )
+    assert text == "Modèle : RAT, RABBIT · Durée : 5"
+
+
 def test_render_response_no_value_none():
     from app.result_text import render_response
 

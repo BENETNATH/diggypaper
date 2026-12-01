@@ -32,7 +32,17 @@ def confidence(value) -> float | None:
 
 
 def _norm(v):
+    # multichoice : tuple trié — comparaison d'ensembles, insensible à l'ordre (spec 2026-11-30 R5)
+    if isinstance(v, list):
+        return tuple(sorted((_norm(x) for x in v), key=repr))
     return re.sub(r"\s+", " ", v.strip().lower()) if isinstance(v, str) else v
+
+
+def _set(v) -> frozenset:
+    """Multichoice value as a set of normalized elements (order-insensitive)."""
+    if isinstance(v, list):
+        return frozenset(_norm(x) for x in v)
+    return frozenset() if v is None else frozenset({_norm(v)})
 
 
 def _prf(tp: int, fp: int, fn: int, tn: int) -> dict:
@@ -118,6 +128,23 @@ def score(fields: list[dict], preds: dict, gold: dict, exclude: set | None = Non
         elif t == "choice":
             ok = sum(_norm(preds[i][k]) == _norm(gold[i][k]) for i in known)
             items[k] = {"type": t, "n": len(known), "accuracy": ok / len(known) if known else 0.0}
+        elif t == "multichoice":  # spec 2026-11-30 R5: set comparison
+            acc = 0
+            f1s = []
+            for i in known:
+                p = _set(preds[i][k])
+                g = _set(gold[i][k])
+                acc += p == g
+                union = p | g
+                f1s.append(1.0 if not union else len(p & g) / len(union))
+            items[k] = {
+                "type": t,
+                "n": len(known),
+                "accuracy": acc / len(known) if known else 0.0,
+                "f1": sum(f1s) / len(f1s) if f1s else 0.0,
+            }
+        elif t == "integer":  # no metric: raw-value accuracy is misleading (R5)
+            items[k] = {"type": t, "n": len(known)}
         else:  # free text: word overlap (F1), not strict equality
             f1 = [_token_f1(preds[i][k], gold[i][k]) for i in known]
             items[k] = {"type": t, "n": len(known), "f1": sum(f1) / len(f1) if f1 else 0.0}

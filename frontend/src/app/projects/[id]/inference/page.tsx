@@ -51,7 +51,13 @@ import {
 
 const num = (v: unknown): number => (typeof v === "number" ? v : 0);
 const cleanFields = (fields: SchemaField[]): SchemaField[] =>
-  fields.map((f) => ({ ...f, options: f.type === "choice" ? (f.options ?? []).filter(Boolean) : undefined }));
+  fields.map((f) => ({
+    ...f,
+    options:
+      f.type === "choice" || f.type === "multichoice"
+        ? (f.options ?? []).filter(Boolean)
+        : undefined,
+  }));
 const runActive = (j: InferenceJob): boolean => j.status === "PENDING" || j.status === "RUNNING";
 
 /** « Relancer ▾ » of one run: overwrite in place (model choice) or open the launch panel. */

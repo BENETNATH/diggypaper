@@ -71,13 +71,24 @@ async def compute_result_stats(
             value = decision.get(key)
             if value is None:
                 continue
-            if value is True:
-                value = "true"
-            elif value is False:
-                value = "false"
+            if field["type"] == "multichoice" and isinstance(value, list):
+                # Each element counts separately (per-option distribution, R8).
+                for x in value:
+                    values[key][str(x)] += 1
+            elif (
+                field["type"] == "integer"
+                and isinstance(value, (int, float))
+                and not isinstance(value, bool)
+            ):
+                values[key][str(int(value))] += 1
             else:
-                value = str(value)
-            values[key][value] += 1
+                if value is True:
+                    value = "true"
+                elif value is False:
+                    value = "false"
+                else:
+                    value = str(value)
+                values[key][value] += 1
             conf = fcs.get(key)
             if conf is None or isinstance(conf, bool) or not isinstance(conf, (int, float)):
                 conf = row.confidence_score  # legacy row: global fallback

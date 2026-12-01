@@ -26,11 +26,15 @@ def field_value(decision: dict | None, fields: list[dict] | None):
 
 
 def norm_value(v):
-    """Normalize a field value for comparison: yes/no labels → bool, strings → text."""
+    """Normalize a field value for comparison: yes/no labels → bool, strings →
+    text, lists → sorted tuple of the normalized elements (order-insensitive,
+    spec 2026-11-30 R6)."""
     if isinstance(v, bool):
         return v
     if isinstance(v, (int, float)):
         return float(v)
+    if isinstance(v, list):
+        return tuple(sorted((norm_value(x) for x in v), key=repr))
     if isinstance(v, str):
         s = re.sub(r"\s+", " ", v.strip().lower())
         if s in YES_VALUES:

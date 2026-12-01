@@ -77,11 +77,13 @@ export function QuestionEditor({
           const base = slug(rest.label);
           if (base) next.key = uniqueKey(base, new Set(fields.filter((_, j) => j !== i).map((x) => x.key)));
         }
-        if (rest.type === "choice" && !next.options?.length) next.options = ["YES", "NO"];
-        // A choice item only has accuracy (no recall / precision).
-        if (next.type === "choice" && next.primary) next.metric = "accuracy";
-        if (next.type === "text") {
-          delete next.primary; // the ranking criterion is a boolean or choice item
+        if ((rest.type === "choice" || rest.type === "multichoice") && !next.options?.length)
+          next.options = ["YES", "NO"];
+        // A choice / multichoice item only has accuracy (no recall / precision).
+        if ((next.type === "choice" || next.type === "multichoice") && next.primary)
+          next.metric = "accuracy";
+        if (next.type === "text" || next.type === "integer") {
+          delete next.primary; // the ranking criterion is a boolean / choice / multichoice item
           delete next.metric;
         }
         return next;
@@ -95,7 +97,8 @@ export function QuestionEditor({
       fields: fields.map((f, j) => {
         const { primary, metric, ...rest } = f;
         void primary;
-        return j === i ? { ...rest, primary: true, metric: f.type === "choice" ? "accuracy" : (metric ?? "recall") } : rest;
+        const forced = f.type === "choice" || f.type === "multichoice";
+        return j === i ? { ...rest, primary: true, metric: forced ? "accuracy" : (metric ?? "recall") } : rest;
       }),
     });
   }
@@ -154,6 +157,8 @@ export function QuestionEditor({
                 <Select value={f.type} onChange={(e) => patchField(i, { type: e.target.value as SchemaField["type"] })}>
                   <option value="boolean">{t("typeBoolean")}</option>
                   <option value="choice">{t("typeChoice")}</option>
+                  <option value="multichoice">{t("typeMultichoice")}</option>
+                  <option value="integer">{t("typeInteger")}</option>
                   <option value="text">{t("typeText")}</option>
                 </Select>
               </Field>
@@ -203,7 +208,7 @@ export function QuestionEditor({
                 </label>
                 <span className="basis-full text-xs text-muted">{t("badgeHint")}</span>
               </div>
-              {f.type !== "text" && (
+              {f.type !== "text" && f.type !== "integer" && (
                 <div className="flex flex-wrap items-center gap-3 text-sm sm:col-span-3">
                   <label className="flex items-center gap-2 text-foreground">
                     <input
@@ -223,7 +228,7 @@ export function QuestionEditor({
                         value={f.metric ?? "recall"}
                         onChange={(e) => patchField(i, { metric: e.target.value as RankMetric })}
                       >
-                        {(f.type === "choice" ? CHOICE_METRICS : RANK_METRICS).map((m) => (
+                        {(f.type === "choice" || f.type === "multichoice" ? CHOICE_METRICS : RANK_METRICS).map((m) => (
                           <option key={m} value={m}>
                             {t(`metric_${m}`)}
                           </option>
@@ -237,7 +242,7 @@ export function QuestionEditor({
                   <span className="basis-full text-xs text-muted">{t("primaryHint")}</span>
                 </div>
               )}
-              {f.type === "choice" && (
+              {(f.type === "choice" || f.type === "multichoice") && (
                 <div className="sm:col-span-3">
                   <Field label={t("options")} hint={t("optionsHint")}>
                     <Input

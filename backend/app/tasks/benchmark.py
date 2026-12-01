@@ -50,7 +50,7 @@ from app.inference import (
     model_lock_key,
     unload_ollama,
 )
-from app.schema import build_system_prompt, project_fields
+from app.schema import build_system_prompt, coerce_prediction, project_fields
 from app.searches import ScopedProject, get_search, gold_condition, lot_condition
 
 # The per-model lock is shared with inference (same key, so a benchmark and an
@@ -485,6 +485,8 @@ async def _retry_benchmark_errors(
                         raise
                     prediction, error = {}, code
                 took = time.monotonic() - start
+                # Normalisation de la sortie modèle (jamais sur les réponses humaines, R3).
+                prediction = coerce_prediction(fields, prediction)
                 p.decision_json = prediction
                 p.confidence_score = metrics.confidence(prediction.get("confidence_score"))
                 p.error = error
@@ -636,6 +638,8 @@ async def _do_benchmark(
                         raise
                     prediction, error = {}, code
                     errors += 1
+                # Normalisation de la sortie modèle (jamais sur les réponses humaines, R3).
+                prediction = coerce_prediction(fields, prediction)
                 took = time.monotonic() - start
                 total_time += took
                 preds[article.id] = prediction

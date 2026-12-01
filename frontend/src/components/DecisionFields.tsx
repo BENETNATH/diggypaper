@@ -3,7 +3,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { SchemaField } from "@/lib/api";
-import { Field, Select, Checkbox, Textarea } from "@/components/ui/Field";
+import { Field, Select, Checkbox, Input, Textarea } from "@/components/ui/Field";
 import { Certainty } from "@/components/Certainty";
 
 export type Values = Record<string, unknown>;
@@ -42,7 +42,7 @@ export function defaultValues(fields: SchemaField[], initial?: Values): Values {
   for (const f of fields) {
     out[f.key] =
       initial?.[f.key] ??
-      (f.type === "boolean" ? false : "");
+      (f.type === "boolean" ? false : f.type === "multichoice" ? [] : "");
   }
   return out;
 }
@@ -81,6 +81,36 @@ export function DecisionFields({
             </option>
           ))}
         </Select>
+      </Field>
+    ) : f.type === "multichoice" ? (
+      // spec 2026-11-30 R10 : une case par option, état = tableau de strings, vide autorisé
+      <Field label={f.label}>
+        <div className="flex flex-col gap-1">
+          {f.options?.map((o) => {
+            const checked = Array.isArray(values[f.key]) && (values[f.key] as string[]).includes(o);
+            return (
+              <Checkbox
+                key={o}
+                label={o}
+                checked={checked}
+                onChange={() => {
+                  const list = Array.isArray(values[f.key]) ? (values[f.key] as string[]) : [];
+                  set(f.key, checked ? list.filter((x) => x !== o) : [...list, o]);
+                }}
+              />
+            );
+          })}
+        </div>
+      </Field>
+    ) : f.type === "integer" ? (
+      // spec 2026-11-30 R10 : entier signé, sans bornes ; "" = non répondu
+      <Field label={f.label}>
+        <Input
+          type="number"
+          step={1}
+          value={values[f.key] === "" || values[f.key] == null ? "" : String(values[f.key])}
+          onChange={(e) => set(f.key, e.target.value === "" ? "" : Number(e.target.value))}
+        />
       </Field>
     ) : (
       <Field label={f.label}>

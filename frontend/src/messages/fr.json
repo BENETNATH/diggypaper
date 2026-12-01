@@ -1067,6 +1067,8 @@
     "fieldType": "Type",
     "typeBoolean": "Oui / Non",
     "typeChoice": "Choix",
+    "typeMultichoice": "Choix multiple",
+    "typeInteger": "Entier",
     "typeText": "Texte libre",
     "remove": "Retirer",
     "options": "Options",

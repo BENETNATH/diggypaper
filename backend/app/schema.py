@@ -14,9 +14,10 @@ into every analysis; it is retired.)
 
 from __future__ import annotations
 
+import json
 import re
 
-TYPES = ("boolean", "choice", "text")
+TYPES = ("boolean", "choice", "multichoice", "integer", "text")
 STANDARD_KEYS = ("confidence_score", "field_confidence", "evidence_quotes", "reasoning_summary")
 
 _KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
@@ -53,17 +54,21 @@ def check_fields(fields: list[dict]) -> list[dict]:
         if ftype not in TYPES:
             raise ValueError(f"field {key}: type must be one of {TYPES}")
         item = {"key": key, "label": str(f.get("label") or key)[:200], "type": ftype}
-        if ftype == "choice":
+        if ftype in ("choice", "multichoice"):
             opts = [str(o).strip() for o in f.get("options") or [] if str(o).strip()]
             if len(opts) < 2:
                 raise ValueError(f"field {key}: at least 2 options required")
             item["options"] = list(dict.fromkeys(opts))
-        if f.get("primary") and f.get("type") in ("boolean", "choice"):
+        # integer: aucune option — une `options` fournie est ignorée, pas une erreur.
+        if f.get("primary") and ftype in ("boolean", "choice", "multichoice"):
             item["primary"] = True  # benchmark ranking criterion (single)
-            metric = f.get("metric")
-            item["metric"] = (
-                metric if metric in ("accuracy", "recall", "precision", "f1") else "recall"
-            )
+            if ftype == "multichoice":
+                item["metric"] = "accuracy"  # exactitude par ensemble (spec 2026-11-30 R1)
+            else:
+                metric = f.get("metric")
+                item["metric"] = (
+                    metric if metric in ("accuracy", "recall", "precision", "f1") else "recall"
+                )
         if f.get("badge") is True:
             # colored result cell opt-in (spec 2026-11-09-triage-seuils-fonds-champs R3)
             item["badge"] = True
@@ -115,6 +120,16 @@ def validate_decision(fields: list[dict], data: dict) -> list[str]:
             errors.append(f"{f['key']}: boolean expected")
         elif f["type"] == "choice" and v not in f["options"]:
             errors.append(f"{f['key']}: one of {f['options']}")
+        elif f["type"] == "multichoice" and (
+            not isinstance(v, list)
+            or not all(isinstance(x, str) for x in v)
+            or len(set(v)) != len(v)
+        ):
+            errors.append(f"{f['key']}: list of options, without duplicates")
+        elif f["type"] == "multichoice" and any(x not in f["options"] for x in v):
+            errors.append(f"{f['key']}: one of {f['options']}")
+        elif f["type"] == "integer" and (isinstance(v, bool) or not isinstance(v, int)):
+            errors.append(f"{f['key']}: integer expected")
         elif f["type"] == "text" and not isinstance(v, str):
             errors.append(f"{f['key']}: text expected")
     c = data.get("confidence_score")
@@ -140,9 +155,18 @@ def build_system_prompt(question: str | None, fields: list[dict]) -> str:
             t = "boolean"
         elif f["type"] == "choice":
             t = " | ".join(f'"{o}"' for o in f["options"])
+        elif f["type"] == "multichoice":
+            t = "[" + " | ".join(f'"{o}"' for o in f["options"]) + "]"
+        elif f["type"] == "integer":
+            t = "integer"
         else:
             t = "string"
-        lines.append(f'  "{f["key"]}": {t},  // {f["label"]}')
+        comment = (
+            f"{f['label']} (list of options: 0 to n, no duplicates, exactly the values listed)"
+            if f["type"] == "multichoice"
+            else f["label"]
+        )
+        lines.append(f'  "{f["key"]}": {t},  // {comment}')
     schema = "\n".join(
         [
             "{",
@@ -206,5 +230,68 @@ def compute_metrics(fields: list[dict], prediction: dict, truth: dict) -> dict:
     }
 
 
+def _option_spelling(options: list[str], v) -> str:
+    """Option matching a string exactly or case-insensitively (its spelling wins);
+    anything else stays as-is (visible hallucination, never silently dropped)."""
+    if isinstance(v, str):
+        if v in options:
+            return v
+        for o in options:
+            if o.lower() == v.lower():
+                return o
+    return v
+
+
+def coerce_prediction(fields: list[dict], prediction: dict | None) -> dict | None:
+    """Model output only (NEVER human answers — ``validate_decision`` is the
+    police there): just after the JSON parse, before writing ``decision_json``.
+
+    ``integer``: whole float (``5.0``) / numeric string (``"5"``) → ``int``;
+    ``bool`` and everything else stay untouched (visible invalidity).
+    ``multichoice``: list → case-insensitive re-spelling to the options,
+    deduplicated; an option given as a bare string → ``[option]``.
+    ``boolean`` / ``choice`` / ``text``: untouched. ``field_confidences`` keys
+    unchanged."""
+    if not isinstance(prediction, dict):
+        return prediction
+    for f in fields:
+        key, ftype = f["key"], f["type"]
+        if key not in prediction:
+            continue
+        v = prediction[key]
+        if ftype == "integer":
+            if isinstance(v, bool):
+                continue
+            if isinstance(v, float) and v.is_integer():
+                prediction[key] = int(v)
+            elif isinstance(v, str) and re.fullmatch(r"-?\d+", v.strip()):
+                prediction[key] = int(v)
+        elif ftype == "multichoice":
+            options = f.get("options") or []
+            if isinstance(v, list):
+                seen: set = set()
+                out = []
+                for x in v:
+                    spelled = _option_spelling(options, x)
+                    # Clé de dédoublonnage : la valeur si hashable, sinon son texte JSON.
+                    k = (
+                        spelled
+                        if not isinstance(spelled, (dict, list))
+                        else json.dumps(spelled, sort_keys=True)
+                    )
+                    if k in seen:
+                        continue
+                    seen.add(k)
+                    out.append(spelled)
+                prediction[key] = out
+            elif isinstance(v, str):
+                spelled = _option_spelling(options, v)
+                if spelled in options:  # a lone option string → a one-element list
+                    prediction[key] = [spelled]
+    return prediction
+
+
 def _norm(v):
+    if isinstance(v, list):  # set comparison, order-insensitive (spec 2026-11-30 R5)
+        return tuple(sorted((_norm(x) for x in v), key=repr))
     return v.strip().lower() if isinstance(v, str) else v

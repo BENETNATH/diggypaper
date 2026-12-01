@@ -64,7 +64,7 @@ from app.inference import (
     model_snapshot,
     warmup,
 )
-from app.schema import project_fields
+from app.schema import coerce_prediction, project_fields
 from app.searches import ScopedProject, get_search, gold_condition, in_search, lot_condition
 from app.settings.service import get_setting
 from app.tasks.notify import notify_job_complete
@@ -486,6 +486,7 @@ async def _do_inference(
     # question, items and text parts: those of the search (the project for the rest)
     project = ScopedProject(base_project, search)
     triage_policy = base_project.triage_policy  # R2: applies to these predictions only
+    fields = project_fields(project)
 
     articles = (
         (
@@ -693,6 +694,8 @@ async def _do_inference(
             )
             await _progress(session, job, processed, len(articles), invalid, counts())
             continue
+        # Normalisation de la sortie modèle (jamais sur les réponses humaines, R3).
+        prediction = coerce_prediction(fields, prediction)
         confidence = metrics.confidence(prediction.get("confidence_score"))
         status = _triage(confidence, triage_policy)
         if status == PredictionStatus.AUTO_ACCEPTED:

@@ -10,6 +10,18 @@ from __future__ import annotations
 _SEP = " · "
 
 
+def display_value(value) -> str:
+    """Display of a field value (spec 2026-11-30 R8): list → elements joined
+    « , » (never the Python repr), booleans → Oui / Non, else ``str``."""
+    if value is True:
+        return "Oui"
+    if value is False:
+        return "Non"
+    if isinstance(value, list):
+        return ", ".join(display_value(x) for x in value)
+    return str(value)
+
+
 def render_response(
     decision: dict | None,
     field_confidences: dict | None,
@@ -27,13 +39,7 @@ def render_response(
         value = decision.get(field.get("key"))
         if value is None:
             continue
-        if value is True:
-            value = "Oui"
-        elif value is False:
-            value = "Non"
-        else:
-            value = str(value)
-        part = f"{field.get('label') or field.get('key')} : {value}"
+        part = f"{field.get('label') or field.get('key')} : {display_value(value)}"
         conf = confs.get(field.get("key"))
         if isinstance(conf, (int, float)) and not isinstance(conf, bool):
             part += f" ({int(round(conf * 100))} %)"

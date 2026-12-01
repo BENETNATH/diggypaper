@@ -30,7 +30,7 @@ export type RankMetric = "recall" | "precision" | "f1" | "accuracy";
 export interface SchemaField {
   key: string;
   label: string;
-  type: "boolean" | "choice" | "text";
+  type: "boolean" | "choice" | "multichoice" | "integer" | "text";
   options?: string[];
   /** Ranking criterion for the benchmark's models / prompts (a single item) and its metric. */
   primary?: boolean;

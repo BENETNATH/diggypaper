@@ -31,6 +31,14 @@ export function AnswerFilters({
               onChange={(e) => onChange(f.key, e.target.value)}
               className={`${selectCls} w-40`}
             />
+          ) : f.type === "integer" ? (
+            // spec 2026-11-30 R11 : égalité exacte
+            <input
+              type="number"
+              value={values[f.key] ?? ""}
+              onChange={(e) => onChange(f.key, e.target.value)}
+              className={`${selectCls} w-24`}
+            />
           ) : (
             <select value={values[f.key] ?? ""} onChange={(e) => onChange(f.key, e.target.value)} className={selectCls}>
               <option value="">{t("anyAnswer")}</option>

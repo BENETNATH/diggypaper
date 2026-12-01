@@ -38,6 +38,14 @@ describe("deriveHumanFieldState (R4)", () => {
     expect(deriveHumanFieldState(null, { f1: true }, "f1")).toBe("corrected");
     expect(deriveHumanFieldState(undefined, { f1: true }, "f1")).toBe("corrected");
   });
+
+  it("multichoice: lists equal up to order → validated (spec 2026-11-30 R8)", () => {
+    const mc = { animals: ["RAT", "RABBIT"] };
+    expect(deriveHumanFieldState(mc, { animals: ["RABBIT", "RAT"] }, "animals")).toBe("validated");
+    expect(deriveHumanFieldState(mc, { animals: ["RAT"] }, "animals")).toBe("corrected");
+    expect(deriveHumanFieldState(mc, { animals: ["RAT", "MOUSE"] }, "animals")).toBe("corrected");
+    expect(deriveHumanFieldState({ n: 5 }, { n: 5 }, "n")).toBe("validated");
+  });
 });
 
 describe("cellTone (R3)", () => {

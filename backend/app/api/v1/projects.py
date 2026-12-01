@@ -782,7 +782,12 @@ def _answer_filters(search: Search, raw: str | None, pdec, hdec) -> list:
         elif types[key] == "boolean":  # Postgres 'true'/'false' ; SQLite (tests) 1/0
             yes = value is True or str(value).lower() in ("true", "1")
             conds.append(col.in_(["true", "1"] if yes else ["false", "0"]))
-        else:  # choice option: exact equality
+        elif types[key] == "multichoice":  # « contient l'option » : motif JSON (guillemets)
+            # puis LIKE (% _ \), sur le texte `["A", "B"]` rendu par `->>`.
+            esc = str(value).replace("\\", "\\\\").replace('"', '\\"')
+            esc = esc.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            conds.append(col.like(f'%"{esc}"%', escape="\\"))
+        else:  # choice option / integer: exact equality (le JSONB `->>` rend l'entier tel quel)
             conds.append(col == str(value))
     return conds
 

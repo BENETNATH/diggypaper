@@ -1067,6 +1067,8 @@
     "fieldType": "Typ",
     "typeBoolean": "Ja / Nein",
     "typeChoice": "Auswahl",
+    "typeMultichoice": "Mehrfachauswahl",
+    "typeInteger": "Ganzzahl",
     "typeText": "Freitext",
     "remove": "Entfernen",
     "options": "Optionen",

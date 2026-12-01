@@ -143,6 +143,56 @@ async def test_latest_prediction_wins(session):
     assert stats["status"]["AUTO_REJECTED"] == 2
 
 
+async def test_multichoice_per_option_and_integer_distribution(session):
+    """spec 2026-11-30 R8: multichoice → chaque élément de la liste compte
+    séparément (distribution par option) ; integer → str(int)."""
+    project = Project(title="MC")
+    session.add(project)
+    await session.commit()
+    search = Search(
+        project_id=project.id,
+        name="A",
+        question="Q ?",
+        fields=[
+            {
+                "key": "animals",
+                "label": "Modèle",
+                "type": "multichoice",
+                "options": ["RAT", "RABBIT"],
+            },
+            {"key": "days", "label": "Durée", "type": "integer"},
+        ],
+        kind="standard",
+        lot_all=False,
+    )
+    session.add(search)
+    await session.flush()
+    for i, dec in enumerate(
+        (
+            {"animals": ["RAT", "RABBIT"], "days": 5.0},  # float entier → "5"
+            {"animals": ["RAT"], "days": 7},
+        )
+    ):
+        a = Article(project_id=project.id, title=f"A{i}", pmid=str(3000 + i))
+        session.add(a)
+        await session.flush()
+        session.add(SearchArticle(search_id=search.id, article_id=a.id))
+        session.add(
+            ArticlePrediction(
+                article_id=a.id,
+                search_id=search.id,
+                model_used="m",
+                decision_json=dec,
+                confidence_score=0.9,
+                status=PredictionStatus.AUTO_ACCEPTED,
+            )
+        )
+    await session.commit()
+    stats = await compute_result_stats(session, project.id, search.id)
+    assert stats["fields"]["animals"]["values"] == {"RAT": 2, "RABBIT": 1}
+    assert stats["fields"]["days"]["values"] == {"5": 1, "7": 1}
+
+
 async def test_no_predictions_empty_stats(session):
     project = Project(title="Empty")
     session.add(project)

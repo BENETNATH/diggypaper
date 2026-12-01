@@ -8,9 +8,16 @@ export function deriveHumanFieldState(
   humanJson: Record<string, unknown> | null | undefined,
   field: string,
 ): "validated" | "corrected" | "none" {
+  const model = modelJson?.[field];
   const human = humanJson?.[field];
   if (human == null) return "none";
-  return modelJson?.[field] === human ? "validated" : "corrected";
+  if (Array.isArray(model) || Array.isArray(human)) {
+    // spec 2026-11-30 R8 : lists compare order-insensitively (a plain === on
+    // arrays is always false → a permanent "corrected").
+    const key = (v: unknown) => (Array.isArray(v) ? [...v].sort().join("\u0000") : String(v));
+    return key(model) === key(human) ? "validated" : "corrected";
+  }
+  return model === human ? "validated" : "corrected";
 }
 
 /** Initials of the last annotator: "Benoît Petit" → "BP", "marie@x.fr" → "M". */

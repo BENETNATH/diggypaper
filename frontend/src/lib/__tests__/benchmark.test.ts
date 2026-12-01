@@ -79,6 +79,7 @@ describe("affichage", () => {
     expect(showValue(true)).toBe("✓");
     expect(showValue(undefined)).toBe("—");
     expect(showValue("YES")).toBe("YES");
+    expect(showValue(["RAT", "RABBIT"])).toBe("RAT, RABBIT"); // spec 2026-11-30 R8
     expect(relevanceOf({ confidence_score: 0.876 })).toBe("88 %");
     expect(relevanceOf(null)).toBe("—");
   });

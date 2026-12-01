@@ -45,6 +45,7 @@ from app.db.models import (
     Search,
     User,
 )
+from app.result_text import display_value
 from app.schema import project_fields
 from app.searches import (
     ScopedProject,
@@ -510,7 +511,10 @@ def _notes(articles, preds: dict, fields: list[dict]) -> dict:
         if p is None:
             continue
         dec = p.decision_json or {}
-        answers = "; ".join(f"{f['label']}: {dec[f['key']]}" for f in fields if f["key"] in dec)
+        # Liste → « A, B » (même helper d'affichage que render_response, R8).
+        answers = "; ".join(
+            f"{f['label']}: {display_value(dec[f['key']])}" for f in fields if f["key"] in dec
+        )
         rel = f" ({round(p.confidence_score * 100)} %)" if p.confidence_score is not None else ""
         ident = f" ({p.model_identifier})" if p.model_identifier else ""
         version = p.model_version or "not recorded"

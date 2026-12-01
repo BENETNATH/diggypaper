@@ -1,6 +1,7 @@
 """Searches: several questions per project, batches derived from another search's results,
 results / re-reads / analyses attached to each one."""
 
+import json
 import re
 import uuid
 
@@ -128,6 +129,52 @@ async def test_derive_search_from_answers_and_scope_results(client, session, cor
     assert not any(i["annotated"] for i in r0)
     r1 = (await client.get(f"{base}/articles", params={"search": s["id"]})).json()["items"]
     assert [i["annotated"] for i in sorted(r1, key=lambda i: i["title"])] == [True, False]
+
+
+async def test_multichoice_answer_filter_escapes_json_and_like_specials(
+    client, session, researcher_user, do_login, default_search
+):
+    """Audit 2026-11-30 : le filtre « contient l'option » doit rester exact quand
+    l'option porte des caractères spéciaux JSON (" \\) ou LIKE (% _) — le texte
+    stocké est le rendu JSON du tableau (->>), où le guillemet est échappé."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    options = ['A"B', "A\\C", "D%E", "F_G", "H\\I%J_K"]
+    fields = [{"key": "opt", "label": "Opt", "type": "multichoice", "options": options}]
+    project = Project(title="P", created_by=researcher_user.id, question="Q ?", fields=fields)
+    session.add(project)
+    await session.commit()
+    await default_search(project)
+    session.add(
+        ProjectMember(
+            project_id=project.id,
+            user_id=researcher_user.id,
+            role_in_project=ProjectMemberRole.LEAD,
+        )
+    )
+    await session.commit()
+    rows = list(enumerate(options, start=1)) + [(6, "DXE"), (7, "FXG")]
+    arts = []
+    for i, _opt in rows:  # ids serveur-générés : commit des articles avant les liens
+        a = Article(project_id=project.id, pmid=str(100 + i), title=f"X{i}")
+        session.add(a)
+        arts.append(a)
+    await session.commit()
+    for a, (_i, opt) in zip(arts, rows, strict=True):
+        session.add(
+            ArticlePrediction(
+                article_id=a.id,
+                model_used="m",
+                decision_json={"opt": [opt]},
+                confidence_score=0.5,
+                status=PredictionStatus.AUTO_ACCEPTED,
+            )
+        )
+    await session.commit()
+    base = f"/api/v1/projects/{project.id}"
+    s = (await client.get(f"{base}/searches")).json()["items"][0]
+    for i, opt in enumerate(options, start=1):
+        got = await titles(client, project, search=s["id"], answers=json.dumps({"opt": opt}))
+        assert got == [f"X{i}"], (opt, got)  # DXE/FXG hors liste : % et _ ne sont pas des jokers
 
 
 async def test_selection_sample_reviewed_and_errors(client, session, corpus):

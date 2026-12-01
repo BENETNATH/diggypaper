@@ -2,7 +2,13 @@
 
 import pytest
 
-from app.schema import build_system_prompt, check_fields, compute_metrics, validate_decision
+from app.schema import (
+    build_system_prompt,
+    check_fields,
+    coerce_prediction,
+    compute_metrics,
+    validate_decision,
+)
 from app.searches import ensure_default_search
 from tests.test_gold_api import _make_project_with_article
 
@@ -104,6 +110,186 @@ async def test_custom_schema_flow(client, session, researcher_user, do_login):
     r = await client.post(f"{base}/prompts/generate")
     assert r.status_code == 201
     assert "Blinding?" in r.json()["system_prompt"] and r.json()["version_number"] == "v1.0"
+
+
+# --- spec 2026-11-30-types-multichoice-integer ---------------------------------
+
+MC_FIELDS = [
+    {"key": "model", "label": "Modèle animal", "type": "multichoice", "options": ["RAT", "RABBIT"]},
+    {"key": "days", "label": "Durée (jours)", "type": "integer"},
+]
+
+
+def test_check_fields_multichoice_and_integer():
+    """R1: multichoice = choice with options (strip + dedup, >= 2); integer has
+    no options (options given are ignored, not an error)."""
+    out = check_fields(MC_FIELDS)
+    assert out[0]["options"] == ["RAT", "RABBIT"]
+    assert "options" not in out[1]
+    deduped = check_fields(
+        [{"key": "m", "label": "M", "type": "multichoice", "options": [" A ", "A", "b"]}]
+    )
+    assert deduped[0]["options"] == ["A", "b"]
+    assert (
+        check_fields([{"key": "d", "label": "D", "type": "integer", "options": ["1", "2"]}])[0][
+            "type"
+        ]
+        == "integer"
+    )
+    for bad in (
+        [{"key": "m", "label": "M", "type": "multichoice", "options": ["A"]}],  # < 2 options
+        [{"key": "x", "type": "nope"}],  # unknown type
+    ):
+        with pytest.raises(ValueError):
+            check_fields(bad)
+
+
+def test_check_fields_primary_eligibility():
+    """R1: multichoice is eligible (metric forced to accuracy); integer / text
+    are not (primary silently ignored, as today)."""
+    out = check_fields(
+        [
+            {
+                "key": "m",
+                "label": "M",
+                "type": "multichoice",
+                "options": ["A", "B"],
+                "primary": True,
+                "metric": "recall",
+            },
+            {"key": "b", "label": "B", "type": "boolean"},
+        ]
+    )
+    assert out[0]["primary"] is True and out[0]["metric"] == "accuracy"
+    assert (
+        check_fields([{"key": "n", "label": "N", "type": "integer", "primary": True}])[0].get(
+            "primary"
+        )
+        is None
+    )
+    assert (
+        check_fields([{"key": "t", "label": "T", "type": "text", "primary": True}])[0].get(
+            "primary"
+        )
+        is None
+    )
+
+
+def test_validate_decision_multichoice_and_integer():
+    """R2: multichoice = list of option strings without duplicates (empty list
+    valid); integer = strict int (bool excluded, float / str / null rejected)."""
+    mc = [{"key": "model", "type": "multichoice", "options": ["RAT", "RABBIT"]}]
+    assert validate_decision(mc, {"model": ["RAT", "RABBIT"]}) == []
+    assert validate_decision(mc, {"model": []}) == []  # « aucune option choisie »
+    assert validate_decision(mc, {"model": ["RAT", "RAT"]})  # doublon
+    assert validate_decision(mc, {"model": "RAT"})  # pas une liste
+    assert validate_decision(mc, {"model": ["RAT", "MOUSE"]})  # option inconnue
+    assert validate_decision(mc, {"model": ["RAT", 1]})  # élément non chaîne
+    it = [{"key": "days", "type": "integer"}]
+    assert validate_decision(it, {"days": 42}) == []
+    assert validate_decision(it, {"days": -3}) == []  # bornes: aucune
+    assert validate_decision(it, {"days": True})  # bool n'est pas un entier
+    assert validate_decision(it, {"days": 5.0})
+    assert validate_decision(it, {"days": "5"})
+    assert validate_decision(it, {}) == ["missing: days"]  # null = champ manquant
+
+
+def test_prompt_multichoice_and_integer_shapes():
+    """R4: multichoice = array of the exact options; integer = bare integer."""
+    prompt = build_system_prompt("Q ?", MC_FIELDS)
+    assert '"model": ["RAT" | "RABBIT"]' in prompt
+    assert '"days": integer' in prompt
+    assert "0 to n" in prompt  # commentaire : tableau d'options, sans doublon
+
+
+def test_coerce_prediction_integer():
+    """R3: int / float entier / chaîne numérique → int ; bool et tout le reste
+    passent tels quels (invalidité visible, jamais d'effacement)."""
+    it = [{"key": "days", "type": "integer"}]
+    assert coerce_prediction(it, {"days": 5})["days"] == 5
+    assert coerce_prediction(it, {"days": 5.0})["days"] == 5
+    assert coerce_prediction(it, {"days": "5"})["days"] == 5
+    assert coerce_prediction(it, {"days": "-7"})["days"] == -7
+    assert coerce_prediction(it, {"days": True})["days"] is True
+    assert coerce_prediction(it, {"days": 5.5})["days"] == 5.5
+    assert coerce_prediction(it, {"days": "abc"})["days"] == "abc"
+    assert coerce_prediction(it, {}) == {}
+
+
+def test_coerce_prediction_multichoice():
+    """R3: insensible à la casse → orthographe de l'option ; hallucination
+    conservée ; doublons dédoublonnés ; chaîne option unique → [option]."""
+    mc = [{"key": "model", "type": "multichoice", "options": ["RAT", "RABBIT"]}]
+    assert coerce_prediction(mc, {"model": ["rat", "Rabbit"]})["model"] == ["RAT", "RABBIT"]
+    assert coerce_prediction(mc, {"model": ["RAT", "MOUSE"]})["model"] == ["RAT", "MOUSE"]
+    assert coerce_prediction(mc, {"model": ["RAT", "rat"]})["model"] == ["RAT"]
+    assert coerce_prediction(mc, {"model": "RAT"})["model"] == ["RAT"]
+    assert coerce_prediction(mc, {"model": "rabbit"})["model"] == ["RABBIT"]
+    assert coerce_prediction(mc, {"model": "nope"})["model"] == "nope"
+    assert coerce_prediction(mc, {"model": []})["model"] == []
+
+
+def test_coerce_prediction_untouched_types():
+    """R3: boolean / choice / text — aucune coercion, régression."""
+    f = [
+        {"key": "design", "type": "choice", "options": ["RCT", "COHORT"]},
+        {"key": "blinded", "type": "boolean"},
+        {"key": "note", "type": "text"},
+    ]
+    pred = {"design": "RCT", "blinded": True, "note": "x", "field_confidence": {"design": 0.9}}
+    assert coerce_prediction(f, pred) == pred
+
+
+def test_compute_metrics_multichoice_and_integer():
+    """R5: _norm — liste → tuple trié (ordre insensible) ; entiers en égalité exacte."""
+    f = [
+        {"key": "model", "type": "multichoice", "options": ["RAT", "RABBIT"]},
+        {"key": "days", "type": "integer"},
+    ]
+    assert (
+        compute_metrics(
+            f, {"model": ["RAT", "RABBIT"], "days": 5}, {"model": ["RABBIT", "RAT"], "days": 5}
+        )["accuracy"]
+        == 1.0
+    )
+    assert (
+        compute_metrics(f, {"model": ["RAT"], "days": 5}, {"model": ["RAT", "RABBIT"], "days": 6})[
+            "accuracy"
+        ]
+        == 0.0
+    )
+
+
+async def test_multichoice_integer_annotation_and_gold(client, session, researcher_user, do_login):
+    """Endpoints : un projet multichoice + integer — payload valide 201, invalide 422."""
+    fields = MC_FIELDS
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project, article = await _make_project_with_article(session, researcher_user, fields)
+    base = f"/api/v1/projects/{project.id}"
+    assert (await client.patch(base, json={"fields": fields})).status_code == 200
+    good = {"model": ["RAT"], "days": 3}
+    r = await client.post(
+        f"{base}/gold", json={"article_id": str(article.id), "ground_truth_json": good}
+    )
+    assert r.status_code == 201
+    for bad in (
+        {"model": "RAT", "days": 3},  # pas une liste
+        {"model": ["RAT", "RAT"], "days": 3},  # doublon
+        {"model": ["RAT"], "days": "3"},  # entier en chaîne
+        {"model": ["RAT"], "days": True},  # bool
+    ):
+        r = await client.post(
+            f"{base}/gold", json={"article_id": str(article.id), "ground_truth_json": bad}
+        )
+        assert r.status_code == 422, (bad, r.text)
+    r = await client.post(f"{base}/articles/{article.id}/annotation", json=good)
+    assert r.status_code == 201 and r.json()["decision_json"]["model"] == ["RAT"]
+    for bad in (
+        {"model": "RAT", "days": 3},
+        {"model": ["RAT"], "days": 5.0},
+    ):
+        r = await client.post(f"{base}/articles/{article.id}/annotation", json=bad)
+        assert r.status_code == 422, (bad, r.text)
 
 
 async def test_articles_prediction_status_and_auto_prompt(

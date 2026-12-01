@@ -16,8 +16,10 @@ export const STATUS_DOT: Record<string, string> = {
   ERROR: "bg-danger",
 };
 
-/** Technical value ("BOTH_SEXES") → "both sexes"; free text stays as-is. */
+/** Technical value ("BOTH_SEXES") → "both sexes"; free text stays as-is;
+ * a multichoice list is joined « , » (spec 2026-11-30 R8). */
 const pretty = (v: unknown): string => {
+  if (Array.isArray(v)) return v.map(pretty).join(", ");
   const text = String(v);
   return /^[A-Z0-9_]+$/.test(text) ? text.replace(/_/g, " ").toLowerCase() : text;
 };
@@ -140,7 +142,7 @@ export function AnswerCell({
         <div className="rounded-lg border border-border bg-surface p-3 text-xs shadow-lg">
           <p className="text-muted">{r.label}</p>
           <p className="mt-1 max-h-48 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words text-sm text-foreground">
-            {typeof r.value === "boolean" || r.value == null ? shown || "—" : String(r.value)}
+            {typeof r.value === "boolean" || r.value == null || Array.isArray(r.value) ? shown || "—" : String(r.value)}
           </p>
           <p className="mt-2 text-muted">
             {r.source === "human" ? t("humanAnswer") : pct != null ? `${t("certaintyHelp")} : ${pct} %` : ""}

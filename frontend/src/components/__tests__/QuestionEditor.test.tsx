@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { QuestionEditor } from "@/components/QuestionEditor";
+import { SchemaField } from "@/lib/api";
 
 // i18n keys returned as-is: the test does not depend on the message files.
 jest.mock("next-intl", () => ({
@@ -176,5 +178,112 @@ describe("QuestionEditor — clés : auto-incrément anti-doublon", () => {
     );
     screen.getByRole("button", { name: "+ addField" }).click();
     expect(keysOf(onChange.mock.calls)).toEqual(["new_1", "new_3", "new_2"]);
+  });
+});
+
+// spec 2026-11-30-types-multichoice-integer R9 — the two new field types
+
+/** Stateful harness: applies each onChange payload (a mocked onChange that
+ * never re-renders would hide the widgets that only appear after the switch). */
+function Harness({
+  initial,
+  onChange,
+}: {
+  initial: { question: string; fields: SchemaField[]; sections: string[] };
+  onChange: (n: { question: string; fields: SchemaField[]; sections: string[] }) => void;
+}) {
+  const [state, setState] = useState(initial);
+  return (
+    <QuestionEditor
+      question={state.question}
+      fields={state.fields}
+      sections={state.sections}
+      onChange={(n) => {
+        onChange(n);
+        setState(n);
+      }}
+    />
+  );
+}
+
+describe("QuestionEditor — types multichoice / integer", () => {
+  it("the type select lists all five types", () => {
+    render(
+      <QuestionEditor
+        question="q?"
+        fields={[{ key: "a", label: "A", type: "boolean" as const }]}
+        sections={[]}
+        onChange={() => {}}
+      />
+    );
+    const select = screen.getByRole("combobox");
+    const values = [...(select as HTMLSelectElement).options].map((o) => o.value);
+    expect(values).toEqual(["boolean", "choice", "multichoice", "integer", "text"]);
+  });
+
+  it("multichoice shows the options input with the YES, NO default", () => {
+    const onChange = jest.fn();
+    render(
+      <Harness
+        initial={{ question: "q?", fields: [{ key: "a", label: "A", type: "boolean" }], sections: [] }}
+        onChange={onChange}
+      />
+    );
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "multichoice" } });
+    const next = onChange.mock.calls.at(-1)?.[0] as { fields: SchemaField[] };
+    expect(next.fields[0].type).toBe("multichoice");
+    expect(next.fields[0].options).toEqual(["YES", "NO"]); // default, comme le choice
+    expect(screen.getAllByLabelText(/options/)[0]).toBeInTheDocument();
+  });
+
+  it("integer shows neither options nor the primary radio", () => {
+    render(
+      <Harness
+        initial={{ question: "q?", fields: [{ key: "a", label: "A", type: "boolean" }], sections: [] }}
+        onChange={() => {}}
+      />
+    );
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "integer" } });
+    expect(screen.queryByLabelText("options")).toBeNull();
+    expect(screen.queryByLabelText("primaryLabel")).toBeNull();
+  });
+
+  it("primary on a multichoice forces the accuracy metric", () => {
+    const onChange = jest.fn();
+    render(
+      <Harness
+        initial={{
+          question: "q?",
+          fields: [{ key: "a", label: "A", type: "multichoice", options: ["X", "Y"] }],
+          sections: [],
+        }}
+        onChange={onChange}
+      />
+    );
+    fireEvent.click(screen.getByRole("radio", { name: "primaryLabel" }));
+    const next = onChange.mock.calls.at(-1)?.[0] as { fields: SchemaField[] };
+    expect(next.fields[0].primary).toBe(true);
+    expect(next.fields[0].metric).toBe("accuracy");
+    // seul « accuracy » dans le select de métrique
+    const metricSelect = screen.getByRole("combobox", { name: "metricLabel" });
+    expect([...(metricSelect as HTMLSelectElement).options].map((o) => o.value)).toEqual(["accuracy"]);
+  });
+
+  it("changing a primary field to integer drops the criterion", () => {
+    const onChange = jest.fn();
+    render(
+      <QuestionEditor
+        question="q?"
+        fields={[
+          { key: "a", label: "A", type: "boolean" as const, primary: true, metric: "recall" },
+        ]}
+        sections={[]}
+        onChange={onChange}
+      />
+    );
+    fireEvent.change(screen.getByLabelText("fieldType"), { target: { value: "integer" } });
+    const next = onChange.mock.calls.at(-1)?.[0] as { fields: { primary?: boolean; metric?: string }[] };
+    expect(next.fields[0].primary).toBeUndefined();
+    expect(next.fields[0].metric).toBeUndefined();
   });
 });

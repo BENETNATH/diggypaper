@@ -1,5 +1,6 @@
-import { render, screen } from "@testing-library/react";
-import { defaultValues, DecisionFields } from "@/components/DecisionFields";
+import { useState } from "react";
+import { render, screen, fireEvent } from "@testing-library/react";
+import { defaultValues, DecisionFields, type Values } from "@/components/DecisionFields";
 import { SchemaField } from "@/lib/api";
 
 // i18n keys returned as-is; the test does not depend on the message files.
@@ -52,6 +53,66 @@ describe("DecisionFields — empty choice shows a neutral placeholder", () => {
     ) as HTMLSelectElement | undefined;
     expect(choice).toBeTruthy();
     expect(choice!.querySelector("option[value='']")).toBeTruthy();
+  });
+});
+
+// spec 2026-11-30-types-multichoice-integer R10 — the two new field types
+const MC_FIELDS: SchemaField[] = [
+  { key: "models", label: "Animal models", type: "multichoice", options: ["RODENT", "RABBIT"] },
+  { key: "days", label: "Duration (days)", type: "integer" },
+];
+
+describe("defaultValues — multichoice / integer", () => {
+  it("multichoice starts empty ([]), integer empty (\"\"), as choice", () => {
+    const v = defaultValues(MC_FIELDS);
+    expect(v.models).toEqual([]);
+    expect(v.days).toBe("");
+  });
+});
+
+describe("DecisionFields — multichoice / integer widgets", () => {
+  /** Stateful harness: the toggle must survive a re-render. */
+  function Harness({ fields, initial }: { fields: SchemaField[]; initial?: Values }) {
+    const [values, setValues] = useState(() => defaultValues(fields, initial));
+    return <DecisionFields fields={fields} values={values} onChange={setValues} certainty={{}} />;
+  }
+
+  const labelOf = (box: HTMLInputElement) => box.closest("label")?.textContent ?? "";
+  const checked = () => (screen.getAllByRole("checkbox") as HTMLInputElement[]).map((b) => b.checked);
+
+  it("multichoice renders one checkbox per option; toggle adds/removes in the list, empty allowed", () => {
+    render(<Harness fields={MC_FIELDS} />);
+    const boxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes.map(labelOf)).toEqual(["RODENT", "RABBIT"]);
+    expect(checked()).toEqual([false, false]);
+    fireEvent.click(boxes[0]);
+    fireEvent.click(boxes[1]);
+    expect(checked()).toEqual([true, true]);
+    fireEvent.click((screen.getAllByRole("checkbox") as HTMLInputElement[])[0]);
+    expect(checked()).toEqual([false, true]);
+    // empty = valid state (submission « aucune option »)
+    fireEvent.click((screen.getAllByRole("checkbox") as HTMLInputElement[])[1]);
+    expect(checked()).toEqual([false, false]);
+  });
+
+  it("multichoice pre-selects the given (model / review) values", () => {
+    render(<Harness fields={MC_FIELDS} initial={{ models: ["RODENT", "RABBIT"], days: 12 }} />);
+    expect(checked()).toEqual([true, true]);
+    const num = screen.getByRole("spinbutton") as HTMLInputElement;
+    expect(num.value).toBe("12");
+  });
+
+  it("integer renders a number input: numeric state, \"\" when empty", () => {
+    const { container } = render(<Harness fields={MC_FIELDS} />);
+    const num = screen.getByRole("spinbutton") as HTMLInputElement;
+    expect(num.type).toBe("number");
+    expect(num.value).toBe("");
+    fireEvent.change(num, { target: { value: "12" } });
+    // the value submitted to the parent is a number, not a string
+    const input = container.querySelector("input[type='number']") as HTMLInputElement;
+    expect(input.value).toBe("12");
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "" } });
+    expect((screen.getByRole("spinbutton") as HTMLInputElement).value).toBe("");
   });
 });
 

@@ -1067,6 +1067,8 @@
     "fieldType": "Type",
     "typeBoolean": "Yes / No",
     "typeChoice": "Choice",
+    "typeMultichoice": "Multiple choice",
+    "typeInteger": "Integer",
     "typeText": "Free text",
     "remove": "Remove",
     "options": "Options",

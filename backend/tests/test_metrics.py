@@ -53,6 +53,82 @@ def test_text_matching_is_not_strict_and_normalised():
     assert 0 < s["items"]["note"]["f1"] < 1
 
 
+def test_score_multichoice_set_metrics():
+    """spec 2026-11-30 R5: multichoice = set comparison — accuracy (exact set)
+    + f1 (overlap |∩|/|∪|, both empty → 1.0), order-insensitive."""
+    fields = [
+        {
+            "key": "animals",
+            "label": "A",
+            "type": "multichoice",
+            "options": ["RAT", "RABBIT", "MOUSE"],
+        }
+    ]
+    gold = {
+        1: {"animals": ["RAT", "RABBIT"], "confidence_score": 0.9},
+        2: {"animals": ["RAT"], "confidence_score": 0.9},
+        3: {"animals": [], "confidence_score": 0.9},
+    }
+    preds = {
+        1: {"animals": ["RABBIT", "RAT"], "confidence_score": 0.9},  # same set, other order
+        2: {"animals": ["RAT", "MOUSE"], "confidence_score": 0.9},  # overlap 1/2
+        3: {"animals": [], "confidence_score": 0.9},  # both empty
+    }
+    s = metrics.score(fields, preds, gold)
+    item = s["items"]["animals"]
+    assert item["type"] == "multichoice" and item["n"] == 3
+    assert item["accuracy"] == pytest.approx(2 / 3)
+    # f1 per article: 1 → 1.0 ; 2 → |∩|/|∪| = 1/2 ; 3 → both empty → 1.0
+    assert item["f1"] == pytest.approx((1.0 + 0.5 + 1.0) / 3)
+
+
+def test_score_integer_item_no_metric_and_excluded():
+    """spec 2026-11-30 R5: integer — no metric at all (raw-value accuracy is
+    misleading), naturally excluded from the global average (items carrying
+    ``accuracy`` only)."""
+    fields = [
+        {"key": "n", "label": "N", "type": "integer"},
+        {"key": "ai", "label": "AI", "type": "boolean"},
+    ]
+    gold = {
+        1: {"n": 10, "ai": True, "confidence_score": 0.9},
+        2: {"n": 5, "ai": False, "confidence_score": 0.1},
+    }
+    preds = {
+        1: {"n": 10, "ai": True, "confidence_score": 0.9},
+        2: {"n": 99, "ai": True, "confidence_score": 0.8},
+    }
+    s = metrics.score(fields, preds, gold)
+    assert s["items"]["n"] == {"type": "integer", "n": 2}
+    assert "accuracy" not in s["items"]["n"] and "f1" not in s["items"]["n"]
+    assert s["accuracy"] == s["items"]["ai"]["accuracy"]  # only the boolean item counts
+
+
+def test_primary_value_multichoice():
+    """spec 2026-11-30 R5: the ranking criterion on a multichoice field reads
+    its accuracy."""
+    fields = [
+        {
+            "key": "animals",
+            "label": "A",
+            "type": "multichoice",
+            "options": ["RAT", "MOUSE"],
+            "primary": True,
+            "metric": "accuracy",
+        }
+    ]
+    gold = {
+        1: {"animals": ["RAT"], "confidence_score": 0.9},
+        2: {"animals": ["MOUSE"], "confidence_score": 0.9},
+    }
+    preds = {
+        1: {"animals": ["RAT"], "confidence_score": 0.9},
+        2: {"animals": ["RAT"], "confidence_score": 0.9},
+    }
+    s = metrics.score(fields, preds, gold)
+    assert metrics.primary_value(s, fields) == ("animals", "accuracy", pytest.approx(0.5))
+
+
 def test_primary_value_follows_the_item_flagged_primary():
     gold = {1: d(), 2: d(ai=False, conf=0.1)}
     preds = {1: d(), 2: d(ai=True, conf=0.8)}
@@ -74,6 +150,16 @@ def test_agreement_between_variants_and_disagreements():
     assert metrics.disagrees([d(), d()], FIELDS) is False
     assert metrics.disagrees([d(), d(sex="F")], FIELDS) is True
     assert metrics.disagrees([d(), None], FIELDS) is False
+
+
+def test_agreement_multichoice_order_insensitive():
+    """Regression: `_norm` must sort lists — unsorted lists are unhashable in the
+    agreement Counter (TypeError) and order-dependent in disagrees."""
+    mc = [{"key": "sexes", "label": "Sexes", "type": "multichoice", "options": ["M", "F"]}]
+    ag = metrics.agreement({"A": {1: {"sexes": ["M", "F"]}}, "B": {1: {"sexes": ["F", "M"]}}}, mc)
+    assert ag["A"] == ag["B"] == 1.0
+    assert metrics.disagrees([{"sexes": ["M", "F"]}, {"sexes": ["F", "M"]}], mc) is False
+    assert metrics.disagrees([{"sexes": ["M"]}, {"sexes": ["F", "M"]}], mc) is True
 
 
 def test_disagrees_free_form_text():

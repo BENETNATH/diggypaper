@@ -180,7 +180,8 @@ function GoldContent() {
     }
   }
 
-  const answer = (v: unknown): string => (typeof v === "boolean" ? (v ? ta("yes") : ta("no")) : String(v ?? "—"));
+  const answer = (v: unknown): string =>
+    typeof v === "boolean" ? (v ? ta("yes") : ta("no")) : Array.isArray(v) ? v.join(", ") : String(v ?? "—");
 
   // S1 (spec R2): a corpus-less project — the overview's count + the role from the list.
   if (noCorpora) {

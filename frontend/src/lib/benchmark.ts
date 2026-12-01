@@ -97,10 +97,12 @@ export function pct(v: number | null | undefined): string {
   return v === null || v === undefined ? "—" : `${(v * 100).toFixed(1)} %`;
 }
 
-/** Display value of a decision's item (boolean, choice, text, absent). */
+/** Display value of a decision's item (boolean, choice, multichoice list,
+ * integer, text, absent). */
 export function showValue(v: unknown): string {
   if (v === null || v === undefined || v === "") return "—";
   if (typeof v === "boolean") return v ? "✓" : "✗";
+  if (Array.isArray(v)) return v.join(", "); // spec 2026-11-30 R8
   return String(v);
 }
 
