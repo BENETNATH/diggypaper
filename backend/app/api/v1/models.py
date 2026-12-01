@@ -6,6 +6,7 @@ external models (OpenAI-compatible API), which they can share with users or proj
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -44,6 +45,7 @@ from app.inference import (
     OpenAICompatibleService,
     infer_with,
     make_inference_service,
+    model_lock_identifier,
     model_lock_key,
     ollama_ref,
     public_model_ref,
@@ -475,6 +477,11 @@ async def register_external(payload: ExternalModel, db: DbDep, user: UserDep) ->
         backend_type="OPENAI_API",
         model_identifier=f"{payload.base_url.strip()}#{payload.model.strip()}",
         api_key_enc=encrypt_secret(payload.api_key) if payload.api_key else None,
+        # Lock identity (spec 2026-12-01): sha256 of the plaintext key — the
+        # ciphertext is NOT (GCM nonces are random, same key → different bytes).
+        api_key_hash=hashlib.sha256(payload.api_key.encode()).hexdigest()
+        if payload.api_key
+        else None,
         owner_id=None if user.role == UserRole.ADMIN else user.id,
     )
     db.add(m)
@@ -515,7 +522,8 @@ async def _model_busy(m: ModelRegistry) -> bool:
     best-effort: the button must not die with the broker)."""
     r = _redis()
     try:
-        return await r.get(model_lock_key(m.backend_type, m.model_identifier)) is not None
+        # OPENAI_API: the busy state is per KEY (spec 2026-12-01), not per model
+        return await r.get(model_lock_key(m.backend_type, model_lock_identifier(m))) is not None
     except (RedisError, OSError):
         logger.warning("model test: unreadable lock %s (Redis)", m.name)
         return False
@@ -537,8 +545,9 @@ async def test_installed(model_id: uuid.UUID, db: DbDep, user: UserDep) -> dict:
     _require_owner_or_admin(m, user)
     if m.backend_type == "OLLAMA":
         await _require_ollama(db)  # off mode / host + compose base: no call (409)
-    if m.backend_type != "OPENAI_API" and await _model_busy(m):
-        return {"ok": False, "error": "model_busy"}  # an analysis is already running on this model
+    if await _model_busy(m):
+        # an analysis is already running on this model (per-model, or per API key for OPENAI_API)
+        return {"ok": False, "error": "model_busy"}
     default = await make_inference_service(db)
     try:
         await infer_with(m, default, 'Reply with the JSON {"ok": true}.', "ping")

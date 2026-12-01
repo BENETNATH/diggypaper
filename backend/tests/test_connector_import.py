@@ -200,6 +200,9 @@ async def test_import_creates_articles(session, csv_file, monkeypatch):
     job = (await session.execute(select(ImportJob))).scalars().one()
     assert job.status == ImportJobStatus.COMPLETED
     assert job.source == "alures"
+    # kind="connector" routes restart-recovery to the default queue
+    # (spec 2026-12-01-parallelisme-par-lead)
+    assert job.kind == "connector"
     q = select(Project).where(Project.id == project.id).execution_options(populate_existing=True)
     fresh = (await session.execute(q)).scalar_one()
     assert fresh.status == ProjectStatus.FROZEN  # committed by the task session
@@ -405,3 +408,13 @@ async def test_import_connector_unknown_code(client, session, researcher_user, d
         headers={"content-type": "text/csv"},
     )
     assert resp.status_code == 404, resp.text
+
+
+def test_import_connector_runs_on_default_queue():
+    """spec 2026-12-01-parallelisme-par-lead: the file import no longer sits on
+    the serialized « ingest » queue (NCBI-only) — it runs on the default queue,
+    in parallel with the analysis / indexing tasks. (The celery task carries no
+    ``queue`` option: the router's default queue applies.)"""
+    from app.tasks.connector_import import import_connector_task
+
+    assert getattr(import_connector_task, "queue", None) != "ingest"

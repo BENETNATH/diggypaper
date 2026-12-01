@@ -135,6 +135,40 @@ async def test_benchmark_waits_on_locked_local_model(engine, session, fake_redis
     assert run.status == BenchmarkStatus.PENDING
 
 
+async def test_benchmark_lock_redis_error_fails_run_cleanly(engine, session, fake_redis):
+    """Audit nit 3: Redis in error at acquisition → the run fails with the clean
+    sentinel RuntimeError('model_lock_unavailable'), same as the inference task
+    (no raw redis error in the failure log, no silent retry storm)."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    class DownRedis(type(fake_redis)):
+        async def set(self, key, value, nx=False, ex=None):
+            raise RedisConnectionError("Error 111 connecting to redis:6379")
+
+    project = Project(title="P", created_by=None)
+    session.add(project)
+    await session.commit()
+    prompt = PromptTemplate(project_id=project.id, version_number="v1.0", system_prompt="SYS")
+    session.add(prompt)
+    await session.commit()
+    session.add(ModelRegistry(name="Kev-4B", model_identifier="kef/kev-4b"))
+    await session.commit()
+    await _seed(session, project, prompt, None, _gt())
+    run = BenchmarkRun(
+        project_id=project.id,
+        prompt_template_id=prompt.id,
+        models_tested=["Kev-4B"],
+        status=BenchmarkStatus.PENDING,
+    )
+    session.add(run)
+    await session.commit()
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    with pytest.raises(RuntimeError, match="model_lock_unavailable"):
+        await _run_benchmark(str(run.id), session_factory=factory, redis=DownRedis())
+    await session.refresh(run)
+    assert run.status == BenchmarkStatus.FAILED
+
+
 async def test_benchmark_busy_retries_exhausted_fails_run(engine, session, monkeypatch):
     """Wrapper: ModelBusy with retries exhausted → run marked FAILED (same guard as
     inference_task). Without it the run stays PENDING forever — Celery gives up
@@ -662,3 +696,51 @@ async def test_benchmark_uses_structured_schema(engine, session, fake_redis):
     assert "confidence_score" in system
     assert "evidence_quotes" in system
     assert "Return ONLY a valid JSON object" in system
+
+
+async def test_benchmark_waits_on_locked_openai_api_key(engine, session, fake_redis):
+    """OPENAI_API (spec 2026-12-01-parallelisme-par-lead): a key already locked by
+    another job (e.g. an inference) → the benchmark raises ModelBusy (requeued),
+    the run stays PENDING — the same key is never tapped in parallel."""
+    import hashlib
+
+    from app.tasks import benchmark as bench
+
+    project = Project(title="P", created_by=None)
+    session.add(project)
+    await session.commit()
+    prompt = PromptTemplate(project_id=project.id, version_number="v1.0", system_prompt="SYS")
+    session.add(prompt)
+    await session.commit()
+    session.add(
+        ModelRegistry(
+            name="GPT",
+            backend_type="OPENAI_API",
+            model_identifier="https://api.x/v1#gpt-4o",
+            api_key_hash=hashlib.sha256(b"sk-a").hexdigest(),
+        )
+    )
+    await session.commit()
+    await _seed(session, project, prompt, None, _gt())
+    run = BenchmarkRun(
+        project_id=project.id,
+        prompt_template_id=prompt.id,
+        models_tested=["GPT"],
+        status=BenchmarkStatus.PENDING,
+    )
+    session.add(run)
+    await session.commit()
+
+    await fake_redis.set(
+        f"inference:lock:OPENAI_API:key:{hashlib.sha256(b'sk-a').hexdigest()}",
+        "other-worker-token",
+        nx=True,
+        ex=300,
+    )
+
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    with pytest.raises(bench.ModelBusy):
+        await _run_benchmark(str(run.id), session_factory=factory, redis=fake_redis)
+
+    await session.refresh(run)
+    assert run.status == BenchmarkStatus.PENDING

@@ -423,6 +423,10 @@ class ModelRegistry(Base):
     ram_usage_mb: Mapped[int | None] = mapped_column(Integer)
     is_active: Mapped[bool | None] = mapped_column(Boolean, server_default=text("true"))
     api_key_enc: Mapped[bytes | None] = mapped_column(LargeBinary)  # OPENAI_API: encrypted key
+    # Lock identity (spec 2026-12-01-parallelisme-par-lead): sha256 hex of the
+    # plaintext key. NOT unique: one key can serve several model entries. NULL =
+    # no key (public endpoint — every caller of the entry shares one stream).
+    api_key_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     # Owner (external model defined by a user); NULL = platform model.
     owner_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="CASCADE")

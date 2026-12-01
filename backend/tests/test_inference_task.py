@@ -452,7 +452,7 @@ async def test_warmup_once_for_ollama_model(engine, session, fake_redis):
     assert fake.warmups == 1 and fake.calls == 3
 
 
-async def test_warmup_skipped_for_openai_api_model(engine, session):
+async def test_warmup_skipped_for_openai_api_model(engine, session, fake_redis):
     """Remote backend (OPENAI_API): no local loading -> no warm-up."""
     project = Project(title="P", created_by=None, status=ProjectStatus.FROZEN)
     session.add(project)
@@ -481,7 +481,9 @@ async def test_warmup_skipped_for_openai_api_model(engine, session):
 
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     fake = FakeInference()
-    result = await _run_inference(str(job.id), session_factory=factory, inference=fake)
+    result = await _run_inference(
+        str(job.id), session_factory=factory, inference=fake, redis=fake_redis
+    )
     assert result["processed"] == 0
     assert fake.warmups == 0 and fake.calls == 0
 
@@ -736,7 +738,9 @@ async def test_release_only_own_token(fake_redis):
 
 
 async def test_no_lock_for_openai_api_model(engine, session, fake_redis):
-    """OPENAI_API -> no SET, no release; job COMPLETED as today."""
+    """Contract change (2026-12-01-parallelisme-par-lead): OPENAI_API is no longer
+    exempt from the lock — a keyless model is locked under the per-endpoint
+    'key:none:<endpoint>' sentinel and the lock is released when the job ends."""
     project = Project(title="P", created_by=None, status=ProjectStatus.FROZEN)
     session.add(project)
     await session.commit()
@@ -764,8 +768,8 @@ async def test_no_lock_for_openai_api_model(engine, session, fake_redis):
         str(job.id), session_factory=factory, inference=FakeInference(), redis=fake_redis
     )
     assert result["processed"] == 0
-    assert fake_redis.set_calls == []
-    assert fake_redis.store == {}
+    assert fake_redis.set_calls[0][0] == "inference:lock:OPENAI_API:key:none:https://llm.test/v1"
+    assert fake_redis.store == {}  # lock released at the end
 
 
 async def test_no_lock_when_model_not_in_registry(engine, session, fake_redis):
@@ -1019,6 +1023,38 @@ async def test_lock_redis_error_marks_job_failed(engine, session):
     assert job.error == "model_lock_unavailable"
     assert "redis" not in job.error and "6379" not in job.error
     assert job.completed_at is not None
+
+
+async def test_lock_redis_error_log_hides_key_hash(engine, session, caplog):
+    """Audit nit: the Redis warning must not carry the lock key — for OPENAI_API
+    it embeds the API-key hash. Only the backend part is logged; the internal
+    host:port from the exception stays log-only (never in job.error)."""
+    import hashlib
+
+    project, prompt = await _project_prompt(session)
+    session.add(
+        ModelRegistry(
+            name="GPT",
+            model_identifier="https://llm.test/v1#gpt-4o-mini",
+            backend_type="OPENAI_API",
+            api_key_enc=b"x",
+            api_key_hash=hashlib.sha256(b"sk-secret").hexdigest(),
+        )
+    )
+    await session.commit()
+    job = await _job(session, project, prompt, "GPT")
+    digest = hashlib.sha256(b"sk-secret").hexdigest()
+    with caplog.at_level("WARNING"):
+        with pytest.raises(RuntimeError, match="model_lock_unavailable"):
+            await _run_inference(
+                str(job.id),
+                session_factory=_factory(engine),
+                inference=FakeInference(),
+                redis=DownRedis(),
+            )
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("lock" in m for m in warnings)
+    assert all(digest not in m for m in warnings)  # le hash de clé ne figure nulle part
 
 
 async def test_lock_redis_error_on_prefilter_key_releases_main_lock(engine, session, fake_redis):
@@ -1958,3 +1994,181 @@ async def test_run_inference_without_search_no_results_indexing(
         str(job.id), session_factory=_factory(engine), inference=FakeInference(), redis=fake_redis
     )
     assert calls == []
+
+
+# --- Per-key lock on OPENAI_API (spec 2026-12-01-parallelisme-par-lead) ---
+
+
+def _openai_model(name: str, api_key: str | None, session: AsyncSession) -> None:
+    import hashlib
+
+    from app.core.crypto import encrypt_secret
+
+    session.add(
+        ModelRegistry(
+            name=name,
+            backend_type="OPENAI_API",
+            model_identifier=f"https://api.x/v1#{name.lower()}",
+            api_key_enc=encrypt_secret(api_key) if api_key else None,
+            api_key_hash=hashlib.sha256(api_key.encode()).hexdigest() if api_key else None,
+        )
+    )
+
+
+async def test_lock_openai_api_keyed_by_api_key_hash(engine, session, fake_redis):
+    """OPENAI_API: the lock key is the KEY's identity (sha256), not the model
+    identifier — same key under two model names must be one stream."""
+    import hashlib
+
+    project = Project(title="P", created_by=None, status=ProjectStatus.FROZEN)
+    session.add(project)
+    await session.commit()
+    await ensure_default_search(session, project)
+    prompt = PromptTemplate(project_id=project.id, version_number="v1.0", system_prompt="SYS")
+    session.add(prompt)
+    _openai_model("GPT", "sk-a", session)
+    await session.commit()
+    job = InferenceJob(
+        project_id=project.id,
+        prompt_template_id=prompt.id,
+        model_used="GPT",
+        status=InferenceJobStatus.PENDING,
+    )
+    session.add(job)
+    await session.commit()
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    await _run_inference(
+        str(job.id), session_factory=factory, inference=FakeInference(), redis=fake_redis
+    )
+    key, _token, nx, _ex = fake_redis.set_calls[0]
+    assert key == f"inference:lock:OPENAI_API:key:{hashlib.sha256(b'sk-a').hexdigest()}"
+    assert nx is True
+
+
+async def test_lock_openai_api_without_key_uses_sentinel(engine, session, fake_redis):
+    """OPENAI_API without a key (public endpoint): still serialized, under the
+    per-endpoint sentinel 'key:none:<endpoint>' — every caller of that entry
+    shares the same API, distinct endpoints stay parallel (audit nit)."""
+    project = Project(title="P", created_by=None, status=ProjectStatus.FROZEN)
+    session.add(project)
+    await session.commit()
+    await ensure_default_search(session, project)
+    prompt = PromptTemplate(project_id=project.id, version_number="v1.0", system_prompt="SYS")
+    session.add(prompt)
+    _openai_model("Pub", None, session)
+    await session.commit()
+    job = InferenceJob(
+        project_id=project.id,
+        prompt_template_id=prompt.id,
+        model_used="Pub",
+        status=InferenceJobStatus.PENDING,
+    )
+    session.add(job)
+    await session.commit()
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    await _run_inference(
+        str(job.id), session_factory=factory, inference=FakeInference(), redis=fake_redis
+    )
+    key, _token, _nx, _ex = fake_redis.set_calls[0]
+    assert key == "inference:lock:OPENAI_API:key:none:https://api.x/v1"
+
+
+async def test_model_lock_identifier_keyless_per_endpoint():
+    """Audit nit: the keyless sentinel embeds the endpoint — two keyless models
+    of distinct endpoints stay parallel, the same endpoint serializes (the
+    provider rate-limits per endpoint, not per model name)."""
+    from types import SimpleNamespace
+
+    from app.inference import model_lock_identifier
+
+    a = SimpleNamespace(
+        backend_type="OPENAI_API",
+        api_key_hash=None,
+        model_identifier="https://a.test/v1#m1",
+    )
+    b = SimpleNamespace(
+        backend_type="OPENAI_API",
+        api_key_hash=None,
+        model_identifier="https://b.test/v1#m2",
+    )
+    c = SimpleNamespace(
+        backend_type="OPENAI_API",
+        api_key_hash=None,
+        model_identifier="https://a.test/v1#m3",
+    )
+    assert model_lock_identifier(a) == "key:none:https://a.test/v1"
+    assert model_lock_identifier(b) == "key:none:https://b.test/v1"
+    assert model_lock_identifier(a) != model_lock_identifier(b)
+    assert model_lock_identifier(a) == model_lock_identifier(c)
+
+
+async def test_lock_openai_api_same_key_second_job_waits(engine, session, fake_redis):
+    """Two jobs sharing a key (one lead, two projects) → the second stays
+    PENDING with phase=waiting_model: the same key is never tapped in parallel."""
+    import hashlib
+
+    project = Project(title="P", created_by=None, status=ProjectStatus.FROZEN)
+    session.add(project)
+    await session.commit()
+    await ensure_default_search(session, project)
+    prompt = PromptTemplate(project_id=project.id, version_number="v1.0", system_prompt="SYS")
+    session.add(prompt)
+    _openai_model("GPT", "sk-a", session)
+    await session.commit()
+    job = InferenceJob(
+        project_id=project.id,
+        prompt_template_id=prompt.id,
+        model_used="GPT",
+        status=InferenceJobStatus.PENDING,
+    )
+    session.add(job)
+    await session.commit()
+    fake_redis.store[f"inference:lock:OPENAI_API:key:{hashlib.sha256(b'sk-a').hexdigest()}"] = (
+        "token-autre-job"
+    )
+
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    with pytest.raises(ModelBusy):
+        await _run_inference(
+            str(job.id), session_factory=factory, inference=FakeInference(), redis=fake_redis
+        )
+    await session.refresh(job)
+    assert job.status == InferenceJobStatus.PENDING
+    assert job.result_json == {"phase": "waiting_model"}
+
+
+async def test_lock_openai_api_different_keys_run_in_parallel(engine, session, fake_redis):
+    """A job on key B starts while key A (another lead) is locked — only the
+    same key serializes; different keys stay parallel."""
+    import hashlib
+
+    project = Project(title="P", created_by=None, status=ProjectStatus.FROZEN)
+    session.add(project)
+    await session.commit()
+    await ensure_default_search(session, project)
+    prompt = PromptTemplate(project_id=project.id, version_number="v1.0", system_prompt="SYS")
+    session.add(prompt)
+    _openai_model("LeadA", "sk-a", session)
+    _openai_model("LeadB", "sk-b", session)
+    await session.commit()
+    job = InferenceJob(
+        project_id=project.id,
+        prompt_template_id=prompt.id,
+        model_used="LeadB",
+        status=InferenceJobStatus.PENDING,
+    )
+    session.add(job)
+    await session.commit()
+    # key A is held by another job; key B is free
+    fake_redis.store[f"inference:lock:OPENAI_API:key:{hashlib.sha256(b'sk-a').hexdigest()}"] = (
+        "token-autre-job"
+    )
+
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    await _run_inference(
+        str(job.id), session_factory=factory, inference=FakeInference(), redis=fake_redis
+    )
+    await session.refresh(job)
+    assert job.status == InferenceJobStatus.COMPLETED
+    key, _token, _nx, _ex = fake_redis.set_calls[0]
+    assert key == f"inference:lock:OPENAI_API:key:{hashlib.sha256(b'sk-b').hexdigest()}"

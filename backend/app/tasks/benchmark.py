@@ -16,6 +16,8 @@ import threading
 import time
 import uuid
 
+from redis.exceptions import RedisError
+
 try:
     import resource  # Unix seulement : absent sous Windows
 except ImportError:  # pragma: no cover - platform-dependent
@@ -47,14 +49,16 @@ from app.inference import (
     OpenAICompatibleService,
     infer_with,
     make_inference_service,
+    model_lock_identifier,
     model_lock_key,
     unload_ollama,
 )
 from app.schema import build_system_prompt, coerce_prediction, project_fields
 from app.searches import ScopedProject, get_search, gold_condition, lot_condition
 
-# The per-model lock is shared with inference (same key, so a benchmark and an
-# inference job never run the same local model concurrently).
+# The per-model / per-key lock is shared with inference (same key, so a
+# benchmark and an inference job never run the same model — or tap the same
+# API key — concurrently).
 from app.tasks.inference import (
     _MODEL_BUSY_MAX_RETRIES,
     _MODEL_BUSY_RETRY_SECONDS,
@@ -209,13 +213,14 @@ async def _run_benchmark(
                         f"model not usable (deleted or deactivated): "
                         f"{', '.join(n for n in names if n not in found)}"
                     )
-                # Acquire the local models (shared key with inference): all-or-nothing;
-                # OPENAI_API models are remote, no lock.
+                # Acquire the locks (shared key with inference): all-or-nothing;
+                # local models per model, OPENAI_API per key (spec
+                # 2026-12-01-parallelisme-par-lead — the same key is never
+                # tapped in parallel).
                 keys = sorted(
                     {
-                        model_lock_key(m.backend_type, m.model_identifier)
+                        model_lock_key(m.backend_type, model_lock_identifier(m))
                         for m in found.values()
-                        if m.backend_type != "OPENAI_API"
                     }
                 )
                 if keys:
@@ -231,7 +236,17 @@ async def _run_benchmark(
                     ttl = await _lock_ttl(session)
                     for key in keys:
                         token = uuid.uuid4().hex
-                        acquired = await redis_client.set(key, token, nx=True, ex=ttl)
+                        try:
+                            acquired = await redis_client.set(key, token, nx=True, ex=ttl)
+                        except RedisError as exc:
+                            # internal host:port: in the log only, never in
+                            # run.error (same sentinel as the inference task)
+                            logger.warning(
+                                "benchmark: lock %s indisponible (Redis) : %s",
+                                ":".join(key.split(":")[:3]),
+                                exc,
+                            )
+                            raise RuntimeError("model_lock_unavailable") from exc
                         if not acquired:
                             raise ModelBusy(key)
                         locks.append((key, token))

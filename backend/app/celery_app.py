@@ -113,12 +113,13 @@ async def _mark_interrupted(engine=None, queues=None) -> int:
 
     main = queues is None or celery_app.conf.task_default_queue in queues
     ingest = queues is None or _INGEST_QUEUE in queues
-    # Crate restores run on the default queue; every other import kind on « ingest ».
+    # Crate restores + file-connector imports run on the default queue; the
+    # NCBI kinds (import / references / fulltext / watch) on « ingest ».
     kinds = []
     if main:
-        kinds.append(ImportJob.kind == "crate")
+        kinds.append(ImportJob.kind.in_(("crate", "connector")))
     if ingest:
-        kinds.append(or_(ImportJob.kind.is_(None), ImportJob.kind != "crate"))
+        kinds.append(or_(ImportJob.kind.is_(None), ImportJob.kind.notin_(("crate", "connector"))))
     owned = engine is None
     if owned:
         engine = make_engine(os.environ.get("DATABASE_URL", ""))

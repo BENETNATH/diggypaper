@@ -149,6 +149,28 @@ async def test_main_worker_leaves_ingest_imports_running(engine, session, factor
         assert (await s.get(Project, imp.project_id)).status == ProjectStatus.PROCESSING
 
 
+async def test_main_worker_recovers_connector_imports(engine, session, factory):
+    """spec 2026-12-01-parallelisme-par-lead: file-connector imports
+    (kind="connector") now run on the default queue — the MAIN worker recovers
+    them on restart, not the ingest worker (which only owns the NCBI kinds)."""
+    p = await _project(session)
+    job = ImportJob(
+        project_id=p.id,
+        query="ALURES: x.csv",
+        kind="connector",
+        status=ImportJobStatus.RUNNING,
+    )
+    session.add(job)
+    await session.commit()
+    # the main worker owns it
+    assert await _mark_interrupted(engine, queues={"celery"}) == 1
+    async with factory() as s:
+        assert (await s.get(ImportJob, job.id)).status == ImportJobStatus.FAILED
+        assert (await s.get(Project, p.id)).status == ProjectStatus.DRAFT
+    # already recovered → the ingest worker no longer sees a RUNNING one
+    assert await _mark_interrupted(engine, queues={"ingest"}) == 0
+
+
 def test_consumed_queues_from_the_consumer():
     consumer = SimpleNamespace(task_consumer=SimpleNamespace(queues=[SimpleNamespace(name="x")]))
     assert _consumed_queues(consumer) == {"x"}

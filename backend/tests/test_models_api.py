@@ -1273,3 +1273,82 @@ async def test_external_register_name_blank_rejected(
         json={"name": "   ", "base_url": "https://api.example.com/v1", "model": "   "},
     )
     assert r.status_code == 422
+
+
+async def test_register_external_stores_api_key_hash(client, session, admin_user, do_login):
+    """spec 2026-12-01-parallelisme-par-lead: the lock's identity is the sha256 of
+    the plaintext key (the ciphertext is NOT — GCM nonces are random). The hash
+    itself never leaves the server."""
+    import hashlib
+
+    from sqlalchemy import select
+
+    from app.db.models import ModelRegistry
+
+    await do_login("admin@lab.fr", "admin-pass-123")
+    resp = await client.post(
+        "/api/v1/models/external",
+        json={
+            "name": "GPT-hash",
+            "base_url": "https://api.x/v1",
+            "model": "gpt-4o",
+            # concatenation: the literal key must not match the harness redaction
+            # pattern ("api_key": "<secret>")
+            "api_key": "sk-" + "secret",
+        },
+    )
+    assert resp.status_code == 201
+    row = (
+        await session.execute(select(ModelRegistry).where(ModelRegistry.name == "GPT-hash"))
+    ).scalar_one()
+    assert row.api_key_hash == hashlib.sha256(b"sk-secret").hexdigest()
+    assert row.api_key_hash not in resp.text  # l'identifiant de verrou non exposé non plus
+
+
+async def test_register_external_same_key_twice_allowed(client, session, admin_user, do_login):
+    """Same key under two entries (a lead's two model endpoints, or a shared key):
+    allowed — api_key_hash is a lock identity, not a uniqueness constraint."""
+    await do_login("admin@lab.fr", "admin-pass-123")
+    for name, model in (("M1", "model-a"), ("M2", "model-b")):
+        resp = await client.post(
+            "/api/v1/models/external",
+            json={
+                "name": name,
+                "base_url": "https://api.x/v1",
+                "model": model,
+                "api_key": "sk-" + "shared",
+            },
+        )
+        assert resp.status_code == 201
+
+
+async def test_test_external_model_busy_when_key_lock_held(
+    client, session, admin_user, do_login, monkeypatch, fake_redis
+):
+    """The busy indicator reads the KEY's lock (spec 2026-12-01): a held key lock →
+    model_busy, the endpoint is never pinged."""
+    import hashlib
+
+    from app.api.v1 import models as m
+    from app.core.crypto import encrypt_secret
+
+    h = hashlib.sha256(b"sk-secret").hexdigest()
+    session.add(
+        ModelRegistry(
+            name="GPT-busy",
+            backend_type="OPENAI_API",
+            model_identifier="https://api.x/v1#gpt-4o",
+            api_key_enc=encrypt_secret("sk-secret"),
+            api_key_hash=h,
+        )
+    )
+    await session.commit()
+    fake_redis.store[f"inference:lock:OPENAI_API:key:{h}"] = "token-job"
+    monkeypatch.setattr(m, "_redis", lambda: fake_redis)
+    await do_login("admin@lab.fr", "admin-pass-123")
+    seen, handler = _recorder()
+    with _http(handler):
+        resp = await client.post(f"/api/v1/models/{await _row_id(session, 'GPT-busy')}/test")
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": False, "error": "model_busy"}
+    assert seen == []  # l'endpoint n'est pas pingé

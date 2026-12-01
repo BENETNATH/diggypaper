@@ -517,6 +517,22 @@ def model_lock_key(backend_type: str, identifier: str) -> str:
     return f"inference:lock:{backend_type}:{identifier}"
 
 
+def model_lock_identifier(m) -> str:
+    """Lock identifier for a registry model (spec 2026-12-01-parallelisme-par-lead).
+
+    - ``OPENAI_API``: the identity of the KEY itself — ``key:<sha256>`` (or
+      ``key:none:<endpoint>`` for a keyless public endpoint — the provider
+      rate-limits per endpoint, so distinct endpoints stay parallel) — the
+      same key is never tapped in parallel while distinct keys stay parallel.
+    - Local backends: the model identifier (one generation at a time per model).
+    """
+    if m.backend_type == "OPENAI_API":
+        if m.api_key_hash:
+            return "key:" + m.api_key_hash
+        return "key:none:" + (m.model_identifier or "").split("#", 1)[0]
+    return m.model_identifier
+
+
 async def make_inference_service(
     db,
     http: httpx.AsyncClient | None = None,

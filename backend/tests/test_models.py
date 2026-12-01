@@ -377,6 +377,7 @@ def test_model_registry_columns():
         "ram_usage_mb",
         "is_active",
         "api_key_enc",
+        "api_key_hash",
         "owner_id",
     }
     assert c["id"].primary_key
@@ -1348,3 +1349,71 @@ def test_migration_0043_run_name_and_definition_hash(monkeypatch):
         ("inference_jobs", "definition_hash"),
         ("inference_jobs", "name"),
     ]
+
+
+def test_migration_0046_model_api_key_hash(monkeypatch):
+    """0046 (after 0045): model_registry.api_key_hash — String(64), nullable,
+    NON-unique index (one key can serve several models) + backfill of the existing
+    OPENAI_API rows (spec 2026-12-01-parallelisme-par-lead)."""
+    import hashlib
+    import importlib.util
+    import uuid
+    from pathlib import Path
+
+    from app.core.crypto import encrypt_secret
+
+    versions = Path(__file__).resolve().parents[1] / "alembic" / "versions"
+    found = sorted(versions.glob("0046_*.py"))
+    assert len(found) == 1, "migration 0046 attendue"
+    spec = importlib.util.spec_from_file_location("migration_0046", found[0])
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.revision == "0046" and mod.down_revision == "0045"
+
+    added, indexes = [], []
+
+    row_id = uuid.uuid4()
+    enc = encrypt_secret("sk-backfill")
+    updates = []
+
+    class FakeConn:
+        def execute(self, stmt, params=None):
+            if str(stmt).lstrip().upper().startswith("SELECT"):
+
+                class Rows:
+                    def fetchall(self):
+                        return [(row_id, enc)]
+
+                return Rows()
+            updates.append(params)
+            return None
+
+    conn = FakeConn()
+
+    class Op:
+        def add_column(self, table, column):
+            added.append((table, column.name, column.nullable, column.type.length))
+
+        def create_index(self, name, table, columns, unique=False, **kw):
+            indexes.append((name, table, tuple(columns), unique))
+
+        def drop_column(self, table, name):
+            pass
+
+        def drop_index(self, name, table):
+            pass
+
+        def get_context(self):
+            class Ctx:
+                connection = conn
+
+            return Ctx()
+
+    monkeypatch.setattr(mod, "op", Op())
+    mod.upgrade()
+    assert ("model_registry", "api_key_hash", True, 64) in added
+    assert ("ix_model_registry_api_key_hash", "model_registry", ("api_key_hash",), False) in indexes
+    # backfill: la clé chiffrée existante est déchiffrée puis hachée
+    assert len(updates) == 1
+    assert updates[0]["h"] == hashlib.sha256(b"sk-backfill").hexdigest()
+    assert updates[0]["id"] == row_id

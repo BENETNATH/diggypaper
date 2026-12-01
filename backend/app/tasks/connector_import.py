@@ -41,7 +41,10 @@ BATCH = 1_000
 _session_factory_override: async_sessionmaker[AsyncSession] | None = None
 
 
-@celery_app.task(name="diggypaper.import_connector", queue="ingest")
+# spec 2026-12-01-parallelisme-par-lead: file import touches no external API
+# (local file → articles) — it runs on the default queue, in parallel with the
+# NCBI imports (serialized on « ingest » by the per-process NCBI throttle).
+@celery_app.task(name="diggypaper.import_connector")
 def import_connector_task(
     project_id: str, connector_code: str, file_path: str, user_id: str | None = None
 ) -> dict:
@@ -102,7 +105,9 @@ async def _import_connector(
                 query=f"{connector.MANIFEST['label']}: {Path(file_path).name}",
                 source=connector_code,
                 job_id=job_id,
-                kind="import",
+                # "connector" (not "import"): routes restart-recovery to the
+                # default queue — the job no longer runs on « ingest ».
+                kind="connector",
                 created_by=uuid.UUID(user_id) if user_id else None,
             )
             session.add(job)

@@ -60,6 +60,7 @@ from app.inference import (
     get_inference_timeout,
     infer_with,
     make_inference_service,
+    model_lock_identifier,
     model_lock_key,
     model_snapshot,
     warmup,
@@ -254,18 +255,21 @@ async def _run_inference(
                         f"model not usable (deleted or deactivated): "
                         f"{', '.join(n for n in names if n not in registry)}"
                     )
-                # Per-model lock (local backends: main + prefilter): makes the
-                # serialized wait in Ollama visible. All-or-nothing: one refused lock →
-                # the ones already taken are released (finally) and the job waits. The
-                # acquisition is before RUNNING: a waiting job stays PENDING in the
-                # database (the "one job per project" guard is kept).
+                # Per-model lock (local backends) / per-key lock (OPENAI_API,
+                # spec 2026-12-01-parallelisme-par-lead): one stream per local
+                # model, one stream per API key — the same key is never tapped
+                # in parallel while distinct keys (distinct leads) stay
+                # parallel. All-or-nothing: one refused lock → the ones already
+                # taken are released (finally) and the job waits. The
+                # acquisition is before RUNNING: a waiting job stays PENDING in
+                # the database (the "one job per project" guard is kept).
                 keys: list[str] = []
                 for name in (job.model_used, job.prefilter_model):
                     m = registry.get(name) if name else None
-                    if m is None or m.backend_type == "OPENAI_API":
+                    if m is None:
                         continue
-                    key = model_lock_key(m.backend_type, m.model_identifier)
-                    if key not in keys:  # same model on both sides: a single key
+                    key = model_lock_key(m.backend_type, model_lock_identifier(m))
+                    if key not in keys:  # same model or same key on both sides: a single key
                         keys.append(key)
                 ttl = 0
                 if keys:
@@ -283,8 +287,13 @@ async def _run_inference(
                     try:
                         acquired = await redis_client.set(key, token, nx=True, ex=ttl)
                     except RedisError as exc:
-                        # internal host:port: in the log only, never in job.error
-                        logger.warning("inference: lock %s indisponible (Redis) : %s", key, exc)
+                        # internal host:port and the lock identifier (key hash):
+                        # log only, never in job.error
+                        logger.warning(
+                            "inference: lock %s indisponible (Redis) : %s",
+                            ":".join(key.split(":")[:3]),
+                            exc,
+                        )
                         raise RuntimeError("model_lock_unavailable") from exc
                     if not acquired:
                         job.result_json = {"phase": "waiting_model"}
