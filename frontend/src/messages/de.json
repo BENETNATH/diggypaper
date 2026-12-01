@@ -390,7 +390,14 @@
     "citNoCandidate": "Kein Kandidat am gewählten Schwellwert: erhöhen Sie den Schwellwert oder wählen Sie andere Ausgangsartikel.",
     "refsLabel": "Referenzen (DOI, PMID, BibTeX…)",
     "modeDocs": "Dokumente .txt/.pdf",
-    "docsLeadOnly": "Nur der Projektleiter kann Dateien importieren."
+    "docsLeadOnly": "Nur der Projektleiter kann Dateien importieren.",
+    "modeSources": "Quelldateien",
+    "srcsIntro": "Importieren Sie eine Datendatei aus einer externen Quelle (ein Connector pro Quelle; die Liste kommt vom Server).",
+    "srcsSource": "Quelle",
+    "srcsPick": "Datei auswählen",
+    "srcsRun": "Diese Datei importieren",
+    "srcsUploading": "Wird hochgeladen...",
+    "srcsWrongType": "„{name}“ entspricht nicht dem erwarteten Dateityp dieser Quelle."
   },
   "articles": {
     "title": "Ergebnisse und Prüfung",

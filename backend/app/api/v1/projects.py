@@ -27,6 +27,7 @@ from app.api.v1.auth import _rate_limit_dependency
 from app.article_text import DEFAULT_KINDS, KINDS
 from app.celery_app import _release_projects, celery_app
 from app.cleanup import delete_projects
+from app.connectors import connector_codes
 from app.core.config import get_settings
 from app.db.models import (
     Article,
@@ -1133,11 +1134,19 @@ async def list_jobs(project_id: uuid.UUID, db: DbDep, user: UserDep) -> dict:
         .scalars()
         .all()
     )
+
+    def _task(j: ImportJob) -> str:
+        # The Celery task behind the import, from its source (legacy rows carry
+        # "pubmed" or None; the connector rows carry the connector code).
+        if j.source in connector_codes():
+            return "import_connector"
+        return "import_pubmed"
+
     return {
         "jobs": [
             {
                 "id": str(j.id),
-                "task": "import_pubmed",
+                "task": _task(j),
                 "kind": j.kind or "import",
                 "source": j.source,
                 "status": j.status,

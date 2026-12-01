@@ -21,6 +21,7 @@ from app.api.v1 import (
     auth,
     benchmarks,
     citations,
+    connectors,
     crate_import,
     documents,
     export,
@@ -109,6 +110,7 @@ def create_app() -> FastAPI:
     app.include_router(searches.router, prefix="/api/v1")
     app.include_router(citations.router, prefix="/api/v1")
     app.include_router(crate_import.router, prefix="/api/v1")
+    app.include_router(connectors.router, prefix="/api/v1")
     app.include_router(documents.router, prefix="/api/v1")
     app.include_router(query_assistant.router, prefix="/api/v1")
     app.include_router(export.router, prefix="/api/v1")

@@ -62,6 +62,7 @@ SOURCE_NAMES = {
     "hal": "HAL",
     "crossref": "Crossref",
     "file": "Imported file",
+    "alures": "ALURES (NTS)",
 }
 #: Nature of the native identifier, when it has a common name.
 _ID_KINDS = {"pubmed": "PMID", "crossref": "DOI"}

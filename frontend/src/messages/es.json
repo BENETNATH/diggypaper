@@ -390,7 +390,14 @@
     "citNoCandidate": "Ningún candidato con el umbral elegido: suba el umbral o elija otros artículos de partida.",
     "refsLabel": "Referencias (DOI, PMID, BibTeX…)",
     "modeDocs": "Documentos .txt/.pdf",
-    "docsLeadOnly": "Solo el responsable del proyecto puede importar archivos."
+    "docsLeadOnly": "Solo el responsable del proyecto puede importar archivos.",
+    "modeSources": "Archivos de fuentes",
+    "srcsIntro": "Importe un archivo de datos de una fuente externa (un conector por fuente; la lista viene del servidor).",
+    "srcsSource": "Fuente",
+    "srcsPick": "Elegir un archivo",
+    "srcsRun": "Importar este archivo",
+    "srcsUploading": "Subiendo...",
+    "srcsWrongType": "\"{name}\" no corresponde al tipo de archivo esperado para esta fuente."
   },
   "articles": {
     "title": "Resultados y revisión",

@@ -390,7 +390,14 @@
     "citNoCandidate": "No candidate at the chosen threshold: raise the threshold or choose other starting articles.",
     "refsLabel": "References (DOI, PMID, BibTeX…)",
     "modeDocs": "Documents .txt/.pdf",
-    "docsLeadOnly": "Only the project lead can import files."
+    "docsLeadOnly": "Only the project lead can import files.",
+    "modeSources": "Source files",
+    "srcsIntro": "Import a data file from an external source (one connector per source; the list comes from the server).",
+    "srcsSource": "Source",
+    "srcsPick": "Choose a file",
+    "srcsRun": "Import this file",
+    "srcsUploading": "Uploading...",
+    "srcsWrongType": "\"{name}\" does not match the expected file type for this source."
   },
   "articles": {
     "title": "Results and review",

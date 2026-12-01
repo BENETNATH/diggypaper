@@ -390,7 +390,14 @@
     "citNoCandidate": "Aucun candidat au seuil choisi : augmentez le seuil ou choisissez d'autres articles de départ.",
     "refsLabel": "Références (DOI, PMID, BibTeX…)",
     "modeDocs": "Documents .txt/.pdf",
-    "docsLeadOnly": "Seul le responsable du projet peut importer des fichiers."
+    "docsLeadOnly": "Seul le responsable du projet peut importer des fichiers.",
+    "modeSources": "Fichiers de sources",
+    "srcsIntro": "Importez un fichier de données d'une source externe (un connecteur par source ; la liste vient du serveur).",
+    "srcsSource": "Source",
+    "srcsPick": "Choisir un fichier",
+    "srcsRun": "Importer ce fichier",
+    "srcsUploading": "Téléversement...",
+    "srcsWrongType": "« {name} » ne correspond pas au type de fichier attendu pour cette source."
   },
   "articles": {
     "title": "Résultats et relecture",

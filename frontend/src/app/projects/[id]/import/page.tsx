@@ -21,6 +21,7 @@ import { RequireAuth } from "@/components/RequireAuth";
 import { DocumentUpload } from "@/components/DocumentUpload";
 import { ReferencesImport } from "@/components/ReferencesImport";
 import { CitationExpand } from "@/components/CitationExpand";
+import { ConnectorUpload } from "@/components/ConnectorUpload";
 import { QueryAssistant } from "@/components/QueryAssistant";
 import { sourceLabel, sourceName } from "@/lib/source";
 import { useApiError } from "@/lib/errorMsg";
@@ -171,7 +172,7 @@ function ImportContent() {
 
   const [project, setProject] = useState<Project | null>(null);
   const [jobs, setJobs] = useState<ImportJob[] | null>(null);
-  const [mode, setMode] = useState<"pubmed" | "refs" | "cites" | "docs">("pubmed");
+  const [mode, setMode] = useState<"pubmed" | "refs" | "cites" | "docs" | "srcs">("pubmed");
   const [source, setSource] = useState<"pubmed" | "europepmc" | "openalex" | "hal">("pubmed");
   const [query, setQuery] = useState("");
   const [volume, setVolume] = useState<number | null>(null);
@@ -365,6 +366,7 @@ function ImportContent() {
                   ["refs", "modeRefs"],
                   ["cites", "modeCites"],
                   ["docs", "modeDocs"],
+                  ["srcs", "modeSources"],
                 ] as const
               ).map(([m, labelKey]) => (
                 <button
@@ -397,6 +399,15 @@ function ImportContent() {
             ) : mode === "refs" ? (
               <ReferencesImport
                 projectId={projectId}
+                onStarted={() => {
+                  setJobsBefore(jobs?.length ?? 0);
+                  setWatching(true);
+                }}
+              />
+            ) : mode === "srcs" ? (
+              <ConnectorUpload
+                projectId={projectId}
+                isLead={isLead}
                 onStarted={() => {
                   setJobsBefore(jobs?.length ?? 0);
                   setWatching(true);

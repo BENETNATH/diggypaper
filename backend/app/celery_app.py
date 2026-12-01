@@ -34,6 +34,7 @@ celery_app.conf.update(
     include=[
         "app.tasks",
         "app.tasks.benchmark",
+        "app.tasks.connector_import",
         "app.tasks.crate_import",
         "app.tasks.export",
         "app.tasks.inference",

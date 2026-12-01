@@ -677,6 +677,22 @@ async def test_list_jobs(client, session, researcher_user, do_login, engine, mon
     assert jobs[0]["error"] is None
     assert jobs[0]["created_at"] is not None
     assert jobs[0]["completed_at"] is not None
+    # a connector import row is labeled with its own task, not import_pubmed
+    session.add(
+        ImportJob(
+            project_id=uuid.UUID(project_id),
+            query="ALURES (NTS): nts_export.csv",
+            source="alures",
+            status=ImportJobStatus.COMPLETED,
+            result_json={"imported": 6, "failed": 0, "duplicates": 0, "truncated": False},
+        )
+    )
+    await session.commit()
+    resp = await client.get(f"/api/v1/projects/{project_id}/jobs")
+    jobs = resp.json()["jobs"]
+    assert len(jobs) == 2
+    connector_jobs = [j for j in jobs if j["source"] == "alures"]
+    assert connector_jobs and connector_jobs[0]["task"] == "import_connector"
 
 
 async def test_import_failure_jobs_no_key_leak(

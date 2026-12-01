@@ -6,6 +6,7 @@ import os
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -321,3 +322,23 @@ def test_beat_uses_crontab_and_no_soft_time_limit():
     assert isinstance(sched["watch"]["schedule"], crontab)
     assert isinstance(sched["maintenance"]["schedule"], crontab)
     assert celery_app.conf.task_soft_time_limit is None
+
+
+# --- 12 / 12. Worker registration -------------------------------------------
+
+
+def test_every_task_module_is_in_celery_include():
+    """The worker only loads modules listed in ``celery_app.conf.include``.
+
+    A task module that is missing from ``include`` registers its task on the
+    API side but raises ``Received unregistered task`` on the worker (the job
+    is dropped, the file is consumed, and nothing is imported). Eager-mode
+    tests never hit the worker, so only this check catches the omission.
+    """
+    tasks_dir = Path(__file__).resolve().parent.parent / "app" / "tasks"
+    modules = {
+        f"app.tasks.{path.stem}" for path in tasks_dir.glob("*.py") if path.stem != "__init__"
+    }
+    include = set(celery_app.conf.include)
+    missing = modules - include
+    assert not missing, f"task modules missing from celery include: {sorted(missing)}"
