@@ -84,6 +84,10 @@ export default function AnnotatePage() {
   const [saved, setSaved] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Bug 2026-12-01 : l'erreur de soumission (confirmation ou formulaire) est
+  // distincte de l'erreur de chargement — elle doit rester un bandeau inline,
+  // jamais remplacer la page (document + formulaire).
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [tab, setTab] = useState<"document" | "annotation">("document");
   const router = useRouter();
   const [fields, setFields] = useState<SchemaField[]>([]);
@@ -193,6 +197,7 @@ export default function AnnotatePage() {
         setSaved(null);
         setGoldNote(null);
         setFocus(null);
+        setSubmitError(null);
       })
       .catch((e) => setError(apiError(e)))
       .finally(() => setLoading(false));
@@ -241,8 +246,9 @@ export default function AnnotatePage() {
       }, searchId, isBlind);
       setReview({ ...r, decision_json: prediction.decision_json, notes: null });
       setStatus("accepted");
+      setSubmitError(null);
     } catch (e) {
-      setError(apiError(e));
+      setSubmitError(apiError(e));
     } finally {
       setConfirming(false);
     }
@@ -337,10 +343,11 @@ export default function AnnotatePage() {
         setSaved(r.status ?? "MANUAL");
         setStatus("submitted");
         setGoldNote(null);
+        setSubmitError(null);
         // In blind mode, the model's answer is revealed only once the re-review is saved.
         if (isBlind) setPrediction(await getPrediction(projectId, articleId, searchId).catch(() => null));
       } catch (e) {
-        setError(apiError(e));
+        setSubmitError(apiError(e));
       }
     },
     [projectId, articleId, searchId, isBlind, apiError]
@@ -734,6 +741,17 @@ export default function AnnotatePage() {
           <h2 className="mb-2 text-sm font-medium text-muted">
             {t("annotation")}
           </h2>
+          {submitError && (
+            // Bug 2026-12-01 : le rejet (422 « one of [...] ») est affiché ici,
+            // sans effondrer la page — le formulaire reste modifiable pour
+            // corriger la valeur et resoumettre.
+            <div
+              role="alert"
+              className="mb-3 rounded border border-danger/40 bg-danger/10 p-2 text-sm text-danger"
+            >
+              {submitError}
+            </div>
+          )}
           {/* audit 2026-11-10 P1-1: keyboard/SR equivalent of the right-swipe
               (accept the model answer as-is). Hidden in blind mode before
               re-review, where the model answer is not shown. */}

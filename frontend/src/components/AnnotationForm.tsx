@@ -52,9 +52,6 @@ export function AnnotationForm({ fields, onSubmit, onError, initial, quotes: giv
   };
   const [quoteInput, setQuoteInput] = useState("");
   const [reasoning, setReasoning] = useState((initial?.reasoning_summary as string) ?? "");
-  // Per-field model quotes (dict shape, P-5): up to 3 clickable bullets under each field.
-  const byField = splitEvidence(initial?.evidence_quotes).byField;
-  const hasFieldQuotes = Object.keys(byField).length > 0;
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -99,33 +96,6 @@ export function AnnotationForm({ fields, onSubmit, onError, initial, quotes: giv
         values={values}
         onChange={setValues}
         certainty={initial?.field_confidence as Record<string, number | null> | undefined}
-        extra={
-          hasFieldQuotes
-            ? (f) => {
-                const list = (byField[f.key] ?? []).slice(0, 3);
-                if (list.length === 0) return null;
-                return (
-                  <ul className="mt-1.5 list-disc pl-5 text-xs">
-                    {list.map((q, i) => (
-                      <li key={i} className="leading-snug">
-                        {onQuoteClick ? (
-                          <button
-                            type="button"
-                            onClick={() => onQuoteClick(q)}
-                            className="text-left text-primary underline-offset-2 hover:underline"
-                          >
-                            {q}
-                          </button>
-                        ) : (
-                          <span className="text-foreground/70">{q}</span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                );
-              }
-            : undefined
-        }
       />
 
       <div>

@@ -2,6 +2,7 @@
 
 import { useTranslations } from "next-intl";
 import { RankMetric, SchemaField } from "@/lib/api";
+import { cleanOptions } from "@/lib/schema";
 import { RANK_METRICS } from "@/lib/benchmark";
 import { Button } from "@/components/ui/Button";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/Field";
@@ -66,13 +67,13 @@ export function QuestionEditor({
     patch: Partial<{ question: string; fields: SchemaField[]; sections: string[] }>
   ) => onChange({ question, fields, sections, ...patch });
 
-  function patchField(i: number, patch: Partial<SchemaField> & { optionsText?: string }) {
+  function patchField(i: number, patch: Partial<SchemaField> & { options?: string[] }) {
     set({
       fields: fields.map((f, j) => {
         if (j !== i) return f;
-        const { optionsText, ...rest } = patch;
+        const { options, ...rest } = patch;
         const next = { ...f, ...rest };
-        if (optionsText !== undefined) next.options = optionsText.split(",").map((o) => o.trim());
+        if (options !== undefined) next.options = options;
         if (rest.label !== undefined && f.key.startsWith("new_")) {
           const base = slug(rest.label);
           if (base) next.key = uniqueKey(base, new Set(fields.filter((_, j) => j !== i).map((x) => x.key)));
@@ -245,9 +246,18 @@ export function QuestionEditor({
               {(f.type === "choice" || f.type === "multichoice") && (
                 <div className="sm:col-span-3">
                   <Field label={t("options")} hint={t("optionsHint")}>
+                    {/* Uncontrolled: the raw text stays editable while typing (no
+                        live re-split that would eat « a, a » mid-keystroke); the
+                        clean options are committed on blur. The key remounts the
+                        input when the options change from outside (crate restore). */}
                     <Input
-                      value={(f.options ?? []).join(", ")}
-                      onChange={(e) => patchField(i, { optionsText: e.target.value })}
+                      key={`${f.key}:${(f.options ?? []).join("|")}`}
+                      defaultValue={(f.options ?? []).join(", ")}
+                      onBlur={(e) => {
+                        const cleaned = cleanOptions(e.target.value);
+                        if (cleaned.join(",") !== (f.options ?? []).join(","))
+                          patchField(i, { options: cleaned });
+                      }}
                     />
                   </Field>
                 </div>

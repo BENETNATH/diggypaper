@@ -181,6 +181,33 @@ describe("QuestionEditor — clés : auto-incrément anti-doublon", () => {
   });
 });
 
+describe("QuestionEditor — options clean à la saisie (bug 2026-12-01)", () => {
+  const MC = {
+    question: "q?",
+    fields: [{ key: "r", label: "R", type: "multichoice" as const, options: ["A"] }],
+    sections: [] as string[],
+  };
+
+  it("les options collées/brutes sont nettoyées au blur (espaces, vides, doublons)", () => {
+    const onChange = jest.fn();
+    render(<Harness initial={MC} onChange={onChange} />);
+    const input = screen.getAllByLabelText(/options/)[0];
+    fireEvent.change(input, {
+      target: { value: "no  interaction of organs, , lack of immune system, lack of immune system" },
+    });
+    fireEvent.blur(input);
+    const next = onChange.mock.calls.at(-1)?.[0] as { fields: SchemaField[] };
+    expect(next.fields[0].options).toEqual(["no interaction of organs", "lack of immune system"]);
+  });
+
+  it("la saisie n'est pas tronquée avant le blur (on peut taper « a, a »)", () => {
+    render(<Harness initial={MC} onChange={() => {}} />);
+    const input = screen.getAllByLabelText(/options/)[0] as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "a, a" } });
+    expect(input.value).toBe("a, a");
+  });
+});
+
 // spec 2026-11-30-types-multichoice-integer R9 — the two new field types
 
 /** Stateful harness: applies each onChange payload (a mocked onChange that

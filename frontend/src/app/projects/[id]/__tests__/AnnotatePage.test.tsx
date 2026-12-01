@@ -7,18 +7,23 @@ import { useSearches } from "@/lib/useSearch";
 type Catalog = Record<string, Record<string, string>>;
 
 // Real fr messages (audit 2026-11-10 P1-1: the accept button must exist, in French).
+// useTranslations returns a STABLE function per namespace (real next-intl
+// behavior; a fresh identity per render would churn apiError and re-run the
+// article-load effect on every render, clearing the inline submit error).
 /* eslint-disable @typescript-eslint/no-require-imports */
 jest.mock("next-intl", () => {
   const fr = require("../../../../messages/fr.json") as Catalog;
+  const makeT = (ns: string) => (key: string, params?: Record<string, unknown>) => {
+    const t = (fr[ns] ?? {})[key];
+    if (t == null) return key;
+    return String(t).replace(/\{(\w+)\}/g, (m: string, k: string) =>
+      String((params ?? {})[k] ?? m)
+    );
+  };
+  const cache: Record<string, (key: string, params?: Record<string, unknown>) => string> = {};
   return {
     useLocale: () => "fr",
-    useTranslations: (ns: string) => (key: string, params?: Record<string, unknown>) => {
-      const t = (fr[ns] ?? {})[key];
-      if (t == null) return key;
-      return String(t).replace(/\{(\w+)\}/g, (m: string, k: string) =>
-        String((params ?? {})[k] ?? m)
-      );
-    },
+    useTranslations: (ns: string) => (cache[ns] ??= makeT(ns)),
   };
 });
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -235,5 +240,43 @@ describe("AnnotatePage — R9 (no default search, no ?search= in the URL)", () =
     await waitFor(() => expect(listArticles).toHaveBeenCalled());
     // the search parameter (7th arg) is the primary corpus, not undefined
     expect(listArticles.mock.calls[0][6]).toBe("s1");
+  });
+});
+
+// Bug 2026-12-01 (corpus « test d1 ») : une confirmation rejetée en 422
+// (option multichoice au pluriel d'espaces divergent) effondrait toute la page
+// sur le message d'erreur rouge — plus ni document ni formulaire. L'erreur doit
+// rester un bandeau inline, la page utilisable.
+describe("AnnotatePage — confirmation error stays inline (bug 2026-12-01)", () => {
+  it("a failed confirmation shows an inline alert and keeps the page content", async () => {
+    submitAnnotation.mockRejectedValue(new Error("design: one of [A, B]"));
+    render(<AnnotatePage />);
+    const btn = await screen.findByRole("button", { name: "Confirmer la réponse du modèle" });
+    btn.click();
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent("design: one of [A, B]")
+    );
+    // the page content must not have collapsed
+    expect(screen.getByText("Titre", { selector: "h1" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Confirmer la réponse du modèle" })
+    ).toBeInTheDocument();
+  });
+
+  it("a failed form submit shows the inline alert, not the collapsed page", async () => {
+    submitAnnotation.mockRejectedValue(new Error("design: one of [A, B]"));
+    getProject.mockResolvedValue({
+      fields: [{ key: "note", label: "Note", type: "text" }],
+      text_sections: ["methods"],
+    });
+    render(<AnnotatePage />);
+    await screen.findByRole("button", { name: "Confirmer la réponse du modèle" });
+    // submit the re-review form
+    const save = screen.getByRole("button", { name: "Enregistrer la relecture" });
+    save.click();
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent("design: one of [A, B]")
+    );
+    expect(screen.getByText("Titre", { selector: "h1" })).toBeInTheDocument();
   });
 });

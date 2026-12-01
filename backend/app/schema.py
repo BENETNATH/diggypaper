@@ -55,7 +55,7 @@ def check_fields(fields: list[dict]) -> list[dict]:
             raise ValueError(f"field {key}: type must be one of {TYPES}")
         item = {"key": key, "label": str(f.get("label") or key)[:200], "type": ftype}
         if ftype in ("choice", "multichoice"):
-            opts = [str(o).strip() for o in f.get("options") or [] if str(o).strip()]
+            opts = [_norm_ws(str(o)) for o in f.get("options") or [] if _norm_ws(str(o))]
             if len(opts) < 2:
                 raise ValueError(f"field {key}: at least 2 options required")
             item["options"] = list(dict.fromkeys(opts))
@@ -110,15 +110,23 @@ def normalize_triage_policy(policy: dict | None) -> dict | None:
 
 
 def validate_decision(fields: list[dict], data: dict) -> list[str]:
-    """Validation errors of a decision (gold / annotation) according to the fields."""
+    """Validation errors of a decision (gold / annotation) according to the fields.
+
+    Choice/multichoice values are matched whitespace-insensitively (bug
+    2026-12-01): options pasted from a PDF carry doubled spaces and a model —
+    or a reviewer confirming the model's answer — answers with the normalized
+    wording; exact matching locked confirmation into a 422 red page."""
     errors = []
     for f in fields:
         v = data.get(f["key"])
+        norm_opts: set[str] = set()
+        if f["type"] in ("choice", "multichoice"):
+            norm_opts = {_norm_ws(o) for o in f["options"]}
         if v is None:
             errors.append(f"missing: {f['key']}")
         elif f["type"] == "boolean" and not isinstance(v, bool):
             errors.append(f"{f['key']}: boolean expected")
-        elif f["type"] == "choice" and v not in f["options"]:
+        elif f["type"] == "choice" and (not isinstance(v, str) or _norm_ws(v) not in norm_opts):
             errors.append(f"{f['key']}: one of {f['options']}")
         elif f["type"] == "multichoice" and (
             not isinstance(v, list)
@@ -126,7 +134,7 @@ def validate_decision(fields: list[dict], data: dict) -> list[str]:
             or len(set(v)) != len(v)
         ):
             errors.append(f"{f['key']}: list of options, without duplicates")
-        elif f["type"] == "multichoice" and any(x not in f["options"] for x in v):
+        elif f["type"] == "multichoice" and any(_norm_ws(x) not in norm_opts for x in v):
             errors.append(f"{f['key']}: one of {f['options']}")
         elif f["type"] == "integer" and (isinstance(v, bool) or not isinstance(v, int)):
             errors.append(f"{f['key']}: integer expected")
@@ -230,14 +238,25 @@ def compute_metrics(fields: list[dict], prediction: dict, truth: dict) -> dict:
     }
 
 
+def _norm_ws(s: str) -> str:
+    """Whitespace-insensitive form of an option (runs collapsed, ends trimmed).
+
+    Options pasted from a PDF carry doubled internal spaces (bug 2026-12-01);
+    models and reviewers answer with the normalized wording. Used both at
+    definition time (canonical options) and for lenient matching."""
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def _option_spelling(options: list[str], v) -> str:
-    """Option matching a string exactly or case-insensitively (its spelling wins);
-    anything else stays as-is (visible hallucination, never silently dropped)."""
+    """Option matching a string exactly or case-insensitively (its spelling wins),
+    whitespace runs ignored (bug 2026-12-01); anything else stays as-is (visible
+    hallucination, never silently dropped)."""
     if isinstance(v, str):
         if v in options:
             return v
+        nv = _norm_ws(v).lower()
         for o in options:
-            if o.lower() == v.lower():
+            if _norm_ws(o).lower() == nv:
                 return o
     return v
 

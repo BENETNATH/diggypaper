@@ -86,6 +86,77 @@ def test_validate_metrics_prompt():
     assert "Is it blinded?" in prompt and '"design": "RCT" | "COHORT"' in prompt
 
 
+def test_option_spelling_ignores_whitespace_runs():
+    """Bug 2026-12-01 (corpus « test d1 ») : des options collées d'un PDF
+    portent des espaces doubles ; une réponse du modèle avec l'espacement
+    normalisé doit être ré-orthographiée vers l'option canonique (et ne pas
+    rester « hallucination » bloquant la confirmation humaine ensuite)."""
+    from app.schema import _option_spelling
+
+    options = ["no  interaction of organs", "lack of immune system"]
+    assert _option_spelling(options, "no interaction of organs") == "no  interaction of organs"
+    assert _option_spelling(options, "LACK OF IMMUNE SYSTEM") == "lack of immune system"
+    assert _option_spelling(options, "not an option") == "not an option"
+
+
+def test_coerce_prediction_multichoice_whitespace():
+    """Les valeurs multichoice du modèle sont ré-orthographiées vers l'option
+    canonique, espaces indifférents (bug 2026-12-01)."""
+    fields = [
+        {
+            "key": "reasons",
+            "label": "R",
+            "type": "multichoice",
+            "options": ["no  interaction of organs", "lack of immune system"],
+        },
+    ]
+    p = coerce_prediction(
+        fields, {"reasons": ["no interaction of organs", "Lack of Immune System"]}
+    )
+    assert p["reasons"] == ["no  interaction of organs", "lack of immune system"]
+
+
+def test_validate_decision_whitespace_tolerant():
+    """Validation humaine (confirmation de réponse) : la comparaison ignore les
+    séquences d'espaces — les prédictions stockées avant le fix
+    d'« re-spelling » doivent rester confirmables (bug 2026-12-01)."""
+    fields = [
+        {
+            "key": "reasons",
+            "label": "R",
+            "type": "multichoice",
+            "options": ["no  interaction of organs"],
+        },
+        {"key": "design", "label": "D", "type": "choice", "options": ["RCT", "COHORT"]},
+    ]
+    assert (
+        validate_decision(fields, {"reasons": ["no interaction of organs"], "design": "RCT"}) == []
+    )
+    assert validate_decision(fields, {"reasons": ["no interaction of organs"], "design": "X"})
+    # la casse reste stricte pour les réponses humaines (re-spelling côté modèle)
+    assert validate_decision(fields, {"reasons": ["No  Interaction Of Organs"], "design": "RCT"})
+
+
+def test_check_fields_normalizes_option_whitespace():
+    """Les options sont normalisées à la définition (espaces multiples
+    aplanis, extrémités coupées) — collage PDF (bug 2026-12-01)."""
+    out = check_fields(
+        [
+            {
+                "key": "reasons",
+                "label": "R",
+                "type": "multichoice",
+                "options": [
+                    "  no  interaction  ",
+                    "lack of immune system",
+                    "lack of immune system",
+                ],
+            }
+        ]
+    )
+    assert out[0]["options"] == ["no interaction", "lack of immune system"]
+
+
 async def test_custom_schema_flow(client, session, researcher_user, do_login):
     await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
     project, article = await _make_project_with_article(session, researcher_user)

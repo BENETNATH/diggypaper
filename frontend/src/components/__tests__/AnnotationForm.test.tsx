@@ -58,42 +58,28 @@ describe("AnnotationForm — quote not found in the text (spec 2026-11-23 P-4)",
   });
 });
 
-// P-5 : les quotes du modèle (dict par champ) → puces ≤ 3 sous chaque question.
-// `quotes={[]}` isole les puces du bloc global (liste vide, contrôlée par la page).
-describe("AnnotationForm — per-field evidence bullets (spec 2026-11-23 P-5)", () => {
-  it("dict evidence → clickable bullets under its field, at most 3", () => {
-    const onQuoteClick = jest.fn();
+// P-5 initiale (2026-11-23) : puces par champ — ABROGÉE le 2026-12-01 : les extraits
+// étaient affichés deux fois (puces sous le champ + bloc « Evidence quotes »).
+// Nouveau comportement : une seule fois, dans le bloc global (éditable, suppressible).
+describe("AnnotationForm — extraits affichés une seule fois (bug 2026-12-01)", () => {
+  it("dict evidence → les quotes n'apparaissent que dans le bloc global, pas de puces par champ", () => {
     render(
       <AnnotationForm
         fields={FIELDS}
         onSubmit={jest.fn()}
         initial={{
-          evidence_quotes: { relevant: ["quote 1", "quote 2", "quote 3", "quote 4"] },
+          evidence_quotes: { relevant: ["quote 1", "quote 2", "quote 3"] },
         }}
-        quotes={[]}
-        onQuoteClick={onQuoteClick}
       />
     );
-    const bullets = screen.getAllByRole("button", { name: /^quote \d$/ });
-    expect(bullets).toHaveLength(3); // le 4e n'est pas affiché
-    bullets[0].click();
-    expect(onQuoteClick).toHaveBeenCalledWith("quote 1");
+    for (const q of ["quote 1", "quote 2", "quote 3"]) {
+      expect(screen.getAllByText(q)).toHaveLength(1);
+    }
+    // le bloc global reste éditable : une croix de suppression par quote
+    expect(screen.getAllByRole("button", { name: "removeQuote" })).toHaveLength(3);
   });
 
-  it("dict field with an empty list → no bullet", () => {
-    render(
-      <AnnotationForm
-        fields={FIELDS}
-        onSubmit={jest.fn()}
-        initial={{ evidence_quotes: { relevant: [] } }}
-        quotes={[]}
-        onQuoteClick={jest.fn()}
-      />
-    );
-    expect(screen.queryByRole("button", { name: /^quote \d$/ })).toBeNull();
-  });
-
-  it("flat legacy list → no per-field bullet, the global block keeps the quote", () => {
+  it("flat legacy list → la quote est dans le bloc global, une seule fois", () => {
     render(
       <AnnotationForm
         fields={FIELDS}
@@ -102,8 +88,7 @@ describe("AnnotationForm — per-field evidence bullets (spec 2026-11-23 P-5)", 
         onQuoteClick={jest.fn()}
       />
     );
-    expect(screen.queryByRole("button", { name: /^quote \d$/ })).toBeNull();
-    // le bloc global « Evidence quotes » est intact : la quote y est affichée/éditée
+    expect(screen.getAllByText("flat quote")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "flat quote" })).toBeInTheDocument();
   });
 });
