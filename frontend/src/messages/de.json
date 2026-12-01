@@ -397,6 +397,7 @@
     "srcsPick": "Datei auswählen",
     "srcsRun": "Diese Datei importieren",
     "srcsUploading": "Wird hochgeladen...",
+    "srcsUploadingProgress": "Datei wird hochgeladen: {pct} %",
     "srcsWrongType": "„{name}“ entspricht nicht dem erwarteten Dateityp dieser Quelle."
   },
   "articles": {

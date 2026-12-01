@@ -397,6 +397,7 @@
     "srcsPick": "Choose a file",
     "srcsRun": "Import this file",
     "srcsUploading": "Uploading...",
+    "srcsUploadingProgress": "Uploading file: {pct} %",
     "srcsWrongType": "\"{name}\" does not match the expected file type for this source."
   },
   "articles": {

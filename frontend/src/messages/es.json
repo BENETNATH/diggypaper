@@ -397,6 +397,7 @@
     "srcsPick": "Elegir un archivo",
     "srcsRun": "Importar este archivo",
     "srcsUploading": "Subiendo...",
+    "srcsUploadingProgress": "Subiendo el archivo: {pct} %",
     "srcsWrongType": "\"{name}\" no corresponde al tipo de archivo esperado para esta fuente."
   },
   "articles": {

@@ -397,6 +397,7 @@
     "srcsPick": "Choisir un fichier",
     "srcsRun": "Importer ce fichier",
     "srcsUploading": "Téléversement...",
+    "srcsUploadingProgress": "Téléversement du fichier : {pct} %",
     "srcsWrongType": "« {name} » ne correspond pas au type de fichier attendu pour cette source."
   },
   "articles": {
