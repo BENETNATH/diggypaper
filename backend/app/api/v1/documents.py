@@ -92,6 +92,33 @@ async def _upload_document(request: Request, db: AsyncSession, user: User, proje
             "duplicate": True,
         }
 
+    # Re-upload d'un PDF déjà rattaché à un article du projet (B2) : l'article
+    # cible du match porte le fichier — le sha du PDF stocké l'identifie.
+    # Sans ce contrôle, le second upload crée un doublon : le rattachement a
+    # posé fulltext_source, l'article n'est plus candidat du match ci-dessous.
+    if ext == "pdf":
+        linked = (
+            await db.execute(
+                select(Article, ArticleFile.data)
+                .join(ArticleFile, ArticleFile.article_id == Article.id)
+                .where(
+                    Article.project_id == project_id,
+                    Article.fulltext_source == "pdf:upload",
+                )
+            )
+        ).all()
+        for cand, file_data in linked:
+            if hashlib.sha256(file_data).hexdigest() == sha:
+                return {
+                    "id": str(cand.id),
+                    "title": cand.title,
+                    "has_fulltext": bool(cand.sections),
+                    "fulltext_source": cand.fulltext_source,
+                    "fulltext_note": cand.fulltext_note,
+                    "page_count": page_count,
+                    "duplicate": True,
+                }
+
     # PDF scanné : pas de texte → article créé sans sections
     if ext == "pdf" and not sections:
         art = Article(

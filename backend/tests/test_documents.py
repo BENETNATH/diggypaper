@@ -761,3 +761,61 @@ async def test_upload_pdf_article_with_fulltext_never_replaced(
     assert data.get("matched") is False
     await session.refresh(art)
     assert art.fulltext_source == "europepmc"
+
+
+@pytest.mark.asyncio
+async def test_upload_pdf_matched_twice_does_not_duplicate(
+    client, session, researcher_user, do_login
+):
+    """B2 : re-upload du PDF déjà rattaché à un article existant → pas de
+    doublon. Le premier upload a posé fulltext_source, le candidat n'est plus
+    éligible au match : c'est le sha du PDF stocké sur l'article rattaché qui
+    doit identifier le re-upload."""
+    from tests.test_fulltext import make_pdf
+
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = Project(title="P", created_by=researcher_user.id)
+    await _make_project(session, project, researcher_user)
+
+    art = Article(
+        project_id=project.id,
+        title="Machine learning in mice behavior",
+        doi="10.1/abc",
+        abstract="short abstract",
+        sections=None,
+        fulltext_source=None,
+    )
+    session.add(art)
+    await session.commit()
+
+    pdf = make_pdf(
+        ["Machine learning in mice behavior", "Abstract"]
+        + [BODY[i : i + 80] for i in range(0, 2400, 80)]
+    )
+    r1 = await client.post(
+        f"/api/v1/projects/{project.id}/documents",
+        params={"filename": "scan823.pdf"},
+        content=pdf,
+        headers={"content-type": "application/pdf"},
+    )
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["matched"] is True
+    assert r1.json()["id"] == str(art.id)
+
+    r2 = await client.post(
+        f"/api/v1/projects/{project.id}/documents",
+        params={"filename": "scan823.pdf"},
+        content=pdf,
+        headers={"content-type": "application/pdf"},
+    )
+    assert r2.status_code == 200, r2.text
+    data2 = r2.json()
+    # le fichier est déjà rattaché → doublon signalé, aucun nouvel article
+    assert data2["id"] == str(art.id)
+    assert data2["duplicate"] is True
+    count = (
+        await session.execute(
+            select(func.count()).select_from(Article).where(Article.project_id == project.id)
+        )
+    ).scalar_one()
+    assert count == 1
