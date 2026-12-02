@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/auth";
 
 type Catalog = Record<string, Record<string, string>>;
 
-// The real fr messages: the spec checks that the renamed keys render "Analyses" (fr).
+// The real fr messages: the spec checks that the renamed keys render "Questions" (fr).
 // (require: the mock factory runs before this module's imports are initialized)
 /* eslint-disable @typescript-eslint/no-require-imports */
 jest.mock("next-intl", () => {
@@ -92,8 +92,8 @@ describe("project dashboard (spec 2026-11-02-legacy-questions §7)", () => {
       .getAllByRole("link")
       .filter((a) => a.getAttribute("href")?.startsWith("/projects/p1/inference"));
     expect(analyseLinks).toHaveLength(1);
-    // the list title now reads "Analyses" (fr)
-    expect(screen.getByRole("heading", { name: /Analyses/ })).toBeInTheDocument();
+    // the list title now reads "Questions" (fr)
+    expect(screen.getByRole("heading", { name: /Questions/ })).toBeInTheDocument();
   });
 
   it("list vocabulary in the 4 locales", () => {
@@ -109,19 +109,21 @@ describe("project dashboard (spec 2026-11-02-legacy-questions §7)", () => {
       expect(m.project.searchesTitle).toBeDefined();
       expect(m.searches.title).toBeDefined();
     }
-    expect(all.fr.project.searchesTitle).toBe("Analyses");
-    expect(all.en.project.searchesTitle).toBe("Analyses");
-    expect(all.de.project.searchesTitle).toBe("Analysen");
-    expect(all.es.project.searchesTitle).toBe("Análisis");
-    expect(all.fr.searches.title).toBe("Analyses");
-    expect(all.en.searches.title).toBe("Analyses");
-    expect(all.de.searches.title).toBe("Analysen");
-    expect(all.es.searches.title).toBe("Análisis");
+    // spec wording-clarte 2026-12-02: the searches are the QUESTIONS; an analysis
+    // is a question launched on a model, never the entity name.
+    expect(all.fr.project.searchesTitle).toBe("Questions");
+    expect(all.en.project.searchesTitle).toBe("Questions");
+    expect(all.de.project.searchesTitle).toBe("Fragen");
+    expect(all.es.project.searchesTitle).toBe("Preguntas");
+    expect(all.fr.searches.title).toBe("Questions");
+    expect(all.en.searches.title).toBe("Questions");
+    expect(all.de.searches.title).toBe("Fragen");
+    expect(all.es.searches.title).toBe("Preguntas");
     // scopeNewHint (inference namespace): the list name in the 4 locales
-    expect(all.fr.inference.scopeNewHint).toContain("Toutes les analyses");
-    expect(all.en.inference.scopeNewHint).not.toMatch(/\bquestions\b/i);
-    expect(all.de.inference.scopeNewHint).not.toMatch(/\bFragen\b/i);
-    expect(all.es.inference.scopeNewHint).not.toMatch(/\bpreguntas\b/i);
+    expect(all.fr.inference.scopeNewHint).toContain("Toutes les questions");
+    expect(all.en.inference.scopeNewHint).toContain("All questions");
+    expect(all.de.inference.scopeNewHint).toContain("Alle Fragen");
+    expect(all.es.inference.scopeNewHint).toContain("Todas las preguntas");
   });
 });
 
@@ -433,8 +435,8 @@ describe("copy pins (FR values)", () => {
   };
   /* eslint-enable @typescript-eslint/no-require-imports */
 
-  it("searches.deleteConfirm preserves the gold references (« préservées »)", () => {
-    expect(all.fr.searches.deleteConfirm).toContain("préservées");
+  it("searches.deleteConfirm preserves the gold references (« conservées »)", () => {
+    expect(all.fr.searches.deleteConfirm).toContain("conservées");
     for (const m of Object.values(all)) expect(m.searches.deleteConfirm).toBeTruthy();
   });
 

@@ -37,6 +37,18 @@ export interface SchemaField {
   metric?: RankMetric;
   /** Colored result cell for this question (opt-in at creation, spec 2026-11-09 R3). */
   badge?: boolean;
+  /** Skip logic (spec 2026-12-01): asked only if the earlier `field` answers `op value`. */
+  condition?: { field: string; op: string; value: unknown };
+  /** PRISMA exclusion criterion (spec 2026-12-01): an article answering `triage_when` is excluded. */
+  triage?: boolean;
+  triage_when?: boolean | string;
+}
+
+/** PRISMA badge on an article row: the first criterion its answer matches. */
+export interface TriageExclusion {
+  key: string;
+  label: string;
+  when: boolean | string;
 }
 
 export interface Project {
@@ -97,6 +109,8 @@ export interface Article {
   /** Latest human re-read (who + its answers); null = not re-read. */
   human?: { annotator: string | null; decision_json: Record<string, unknown> | null } | null;
   annotated?: boolean;
+  /** PRISMA criterion the article's answer matches (null: not excluded). */
+  triage_excluded?: TriageExclusion | null;
   review?: Review | null;
   original_language: string | null;
   created_at: string | null;
@@ -544,7 +558,7 @@ async function doRequest<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 /** Query string `?a=1&b=2` without empty values (empty string if none). */
-function qs(params: Record<string, string | boolean | undefined>): string {
+function qs(params: Record<string, string | number | boolean | undefined>): string {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "" && v !== false) q.set(k, String(v));
   const s = q.toString();
@@ -1595,12 +1609,17 @@ export interface CrateExport {
   download: boolean;
 }
 
+/** Deletes a question (search) — lead only; the default question cannot be deleted. */
+export const deleteSearch = (projectId: string, searchId: string): Promise<void> =>
+  request(`/projects/${projectId}/searches/${searchId}`, { method: "DELETE" });
+
 export const prismaPdfUrl = (projectId: string, lang: string, searchId?: string): string =>
   `${API_BASE}/projects/${projectId}/prisma.pdf${qs({ lang, search: searchId })}`;
 
-/** PRISMA 2020 diagram (SVG); ``lang`` = label language. */
-export const prismaUrl = (projectId: string, lang: string, searchId?: string): string =>
-  `${API_BASE}/projects/${projectId}/prisma.svg${qs({ lang, search: searchId })}`;
+/** PRISMA 2020 diagram (SVG); ``lang`` = label language. ``stamp`` (cache-bust):
+ * a truthy value appends `t=stamp` so an edited question never shows a stale diagram. */
+export const prismaUrl = (projectId: string, lang: string, searchId?: string, stamp?: number): string =>
+  `${API_BASE}/projects/${projectId}/prisma.svg${qs({ lang, search: searchId, t: stamp || undefined })}`;
 
 /** RO-Crate (.zip): background task (e-mail at the end) then download. */
 export const startCrateExport = (projectId: string, searchId?: string): Promise<CrateExport> =>

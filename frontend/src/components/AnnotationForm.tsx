@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import { SchemaField } from "@/lib/api";
 import { AnswerTextarea, DecisionFields, defaultValues, Values } from "@/components/DecisionFields";
 import { splitEvidence } from "@/lib/evidence";
+import { activeFields } from "@/lib/schema";
 import { quoteFound } from "@/lib/highlight";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
@@ -77,9 +78,13 @@ export function AnnotationForm({ fields, onSubmit, onError, initial, quotes: giv
     }
     setError(null);
     setSubmitting(true);
+    // Skip logic: keys of inactive fields are never sent (kept locally, masked
+    // from the form) — the payload holds only the active fields' answers.
+    const active = new Set(activeFields(fields, values).map((f) => f.key));
+    const answers = Object.fromEntries(Object.entries(values).filter(([k]) => active.has(k)));
     try {
       await onSubmit({
-        ...values,
+        ...answers,
         confidence_score: confidence,
         evidence_quotes: quotes,
         reasoning_summary: reasoning,

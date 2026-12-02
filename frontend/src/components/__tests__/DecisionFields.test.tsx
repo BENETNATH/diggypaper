@@ -130,3 +130,26 @@ describe("DecisionFields — extra under each field (spec 2026-11-23 P-5)", () =
     expect(screen.queryByText("category-quote")).toBeNull();
   });
 });
+
+// spec 2026-12-01-questions-conditionnelles — review mask: only the active
+// fields are shown; unchecking the source hides its dependents live.
+describe("DecisionFields — skip logic mask", () => {
+  const fields: SchemaField[] = [
+    { key: "animal", label: "Animal", type: "boolean" },
+    {
+      key: "group_size",
+      label: "Group size",
+      type: "integer",
+      condition: { field: "animal", op: "eq", value: true },
+    },
+  ];
+
+  it("hides the dependent when the source is false, shows it when true", () => {
+    const { rerender } = render(
+      <DecisionFields fields={fields} values={{ animal: false }} onChange={() => {}} />
+    );
+    expect(screen.queryByLabelText("Group size")).not.toBeInTheDocument();
+    rerender(<DecisionFields fields={fields} values={{ animal: true }} onChange={() => {}} />);
+    expect(screen.getByLabelText("Group size")).toBeInTheDocument();
+  });
+});

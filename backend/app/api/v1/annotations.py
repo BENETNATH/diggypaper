@@ -488,7 +488,9 @@ async def create_annotation(
         errors = validate_decision(fields, payload)
         if errors:
             raise HTTPException(status_code=422, detail=errors)
-        decision.update({f["key"]: payload[f["key"]] for f in fields})
+        # only the answered keys: inactive conditional fields are absent from the
+        # payload (the model prompt and the frontend omit them — B1, audit 2026-12-02)
+        decision.update({f["key"]: payload[f["key"]] for f in fields if f["key"] in payload})
     else:
         # No question fields defined: store the standard keys only — no legacy
         # hardcoded question (the MODULE 5 biology schema is a relic).

@@ -15,6 +15,7 @@ export function SearchPills({
   searches,
   activeId,
   onPick,
+  onDelete,
   ariaLabel,
   label,
   newHref,
@@ -23,6 +24,8 @@ export function SearchPills({
   searches: SearchInfo[];
   activeId?: string;
   onPick: (searchId: string) => void;
+  /** Lead-only: deletes a non-default question (null: no delete affordance). */
+  onDelete?: (search: SearchInfo) => void;
   ariaLabel: string;
   /** Libellé de la rangée (« ANALYSES ») ; omis si absent. */
   label?: string;
@@ -61,6 +64,28 @@ export function SearchPills({
             {s.name}
             {s.last_job == null && (
               <span className="text-xs font-normal text-muted">{ts("draft")}</span>
+            )}
+            {onDelete && !s.is_default && (
+              <span
+                role="button"
+                tabIndex={0}
+                aria-label={ts("deleteQuestion")}
+                title={ts("deleteQuestion")}
+                className="ml-0.5 rounded-full px-1 text-xs text-muted hover:bg-surface-muted hover:text-danger"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDelete(s);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    onDelete(s);
+                  }
+                }}
+              >
+                ×
+              </span>
             )}
           </button>
         );

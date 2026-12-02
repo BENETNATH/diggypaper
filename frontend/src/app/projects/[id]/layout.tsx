@@ -4,7 +4,7 @@ import { ReactNode, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { ApiError, cancelImport, cancelInference, deleteProject, getOverview, getProject, getInference, listJobs, listWatches, ImportJob, InferenceJob, Project, ProjectOverview } from "@/lib/api";
+import { ApiError, cancelImport, cancelInference, deleteProject, deleteSearch, getOverview, getProject, getInference, listJobs, listWatches, ImportJob, InferenceJob, Project, ProjectOverview, SearchInfo } from "@/lib/api";
 import { Menu, MenuItem, MenuSeparator } from "@/components/ui/Menu";
 import { ProgressBar, Toast } from "@/components/ui/Feedback";
 import { Button } from "@/components/ui/Button";
@@ -215,12 +215,15 @@ export default function ProjectLayout({ children }: { children: ReactNode }) {
   const [importStopOpen, setImportStopOpen] = useState(false);
   const [importStopFailed, setImportStopFailed] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [delQuestion, setDelQuestion] = useState<SearchInfo | null>(null);
+  const [delQuestionBusy, setDelQuestionBusy] = useState(false);
+  const [delQuestionFailed, setDelQuestionFailed] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [deleteFailed, setDeleteFailed] = useState(false);
+  const [deleteFailed, setDeleteFailed] = useState<string | null>(null);
   // deleteFailed → the Toast auto-dismisses after a few seconds.
   useEffect(() => {
     if (!deleteFailed) return;
-    const timer = setTimeout(() => setDeleteFailed(false), 5000);
+    const timer = setTimeout(() => setDeleteFailed(null), 8000);
     return () => clearTimeout(timer);
   }, [deleteFailed]);
   async function stopAnalysis() {
@@ -245,8 +248,13 @@ export default function ProjectLayout({ children }: { children: ReactNode }) {
     try {
       await deleteProject(id);
       router.push("/projects");
-    } catch {
-      setDeleteFailed(true);
+    } catch (err) {
+      // 2026-12-02: a running analysis (409) has its own actionable message.
+      setDeleteFailed(
+        err instanceof ApiError && err.status === 409
+          ? t("deleteBlockedRunning")
+          : t("deleteFailed")
+      );
     } finally {
       setDeleteBusy(false);
     }
@@ -473,13 +481,57 @@ export default function ProjectLayout({ children }: { children: ReactNode }) {
             storeSearchId(id, sid);
             router.push(withSearch(`${base}/articles`, sid));
           }}
+          onDelete={isLead ? (sq) => setDelQuestion(sq) : undefined}
         />
+      )}
+
+      {/* Deleting a question (spec wording-clarte 2026-12-02): lead only, never the
+          default question; confirmation modal, then back to the initial question. */}
+      {delQuestion && (
+        <Modal title={t("deleteQuestionTitle")} onClose={() => setDelQuestion(null)}>
+          <div className="flex flex-col gap-4">
+            <p className="text-sm text-muted">
+              {t("deleteQuestionConfirm", { name: delQuestion.name })}
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" size="sm" onClick={() => setDelQuestion(null)}>
+                {tc("cancel")}
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                loading={delQuestionBusy}
+                onClick={() => {
+                  setDelQuestionBusy(true);
+                  deleteSearch(id, delQuestion.id)
+                    .then(() => {
+                      if (searchId === delQuestion.id) {
+                        storeSearchId(id, "");
+                        router.push(`${base}/articles`);
+                      }
+                      window.dispatchEvent(new Event("diggy:searches"));
+                    })
+                    .catch(() => setDelQuestionFailed(true))
+                    .finally(() => {
+                      setDelQuestionBusy(false);
+                      setDelQuestion(null);
+                    });
+                }}
+              >
+                {t("deleteQuestionConfirmAction")}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {delQuestionFailed && (
+        <Toast message={t("deleteQuestionFailed")} onDismiss={() => setDelQuestionFailed(false)} />
       )}
 
       {children}
 
       {importStopFailed && <Toast message={t("importStopFailed")} onDismiss={() => setImportStopFailed(false)} />}
-      {deleteFailed && <Toast message={t("deleteFailed")} onDismiss={() => setDeleteFailed(false)} />}
+      {deleteFailed && <Toast message={deleteFailed} onDismiss={() => setDeleteFailed(null)} />}
       {importStopOpen && (
         <Modal title={t("stopShort")} onClose={() => setImportStopOpen(false)}>
           <div className="flex flex-col gap-4">
@@ -520,6 +572,9 @@ export default function ProjectLayout({ children }: { children: ReactNode }) {
         <Modal title={t("deleteProject")} onClose={() => setDeleteOpen(false)}>
           <div className="flex flex-col gap-4">
             <p className="text-sm text-muted">{t("deleteConfirm")}</p>
+            {(inf?.status === "RUNNING" || inf?.status === "PENDING") && (
+              <p className="rounded-lg bg-warning/10 p-2 text-sm text-warning">{t("deleteBlockedRunning")}</p>
+            )}
             <div className="flex justify-end gap-2">
               <Button variant="secondary" size="sm" onClick={() => setDeleteOpen(false)}>
                 {tc("cancel")}

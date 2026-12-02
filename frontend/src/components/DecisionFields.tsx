@@ -4,6 +4,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { SchemaField } from "@/lib/api";
 import { Field, Select, Checkbox, Input, Textarea } from "@/components/ui/Field";
+import { activeFields } from "@/lib/schema";
 import { Certainty } from "@/components/Certainty";
 
 export type Values = Record<string, unknown>;
@@ -65,6 +66,9 @@ export function DecisionFields({
 }) {
   const t = useTranslations("annotate");
   const set = (key: string, v: unknown) => onChange({ ...values, [key]: v });
+  // Skip logic (spec 2026-12-01): only the fields active given the answers so far
+  // are shown — unchecking the source item hides its dependents live.
+  const shown = activeFields(fields, values);
 
   const renderField = (f: SchemaField) =>
     f.type === "boolean" ? (
@@ -120,7 +124,7 @@ export function DecisionFields({
 
   return (
     <div className="flex flex-col gap-4">
-      {fields.map((f) => (
+      {shown.map((f) => (
         <div key={f.key}>
           {certainty?.[f.key] != null && (
             <div className="mb-1 flex items-center gap-2 text-xs text-muted">

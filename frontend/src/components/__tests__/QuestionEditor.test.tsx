@@ -314,3 +314,149 @@ describe("QuestionEditor — types multichoice / integer", () => {
     expect(next.fields[0].metric).toBeUndefined();
   });
 });
+
+describe("QuestionEditor — skip logic + PRISMA triage (spec 2026-12-01)", () => {
+  const BASE = [{ key: "animal", label: "Animal", type: "boolean" as const }];
+
+  it("conditionAdd appears on an item with an earlier source; setting it calls onChange", () => {
+    const onChange = jest.fn();
+    const two = [...BASE, { key: "group_size", label: "N", type: "integer" as const }];
+    render(<QuestionEditor question="" fields={two} sections={["methods"]} onChange={onChange} />);
+    fireEvent.click(screen.getByText(/conditionAdd/));
+    const next = onChange.mock.calls[0][0].fields;
+    expect(next[1].condition).toEqual({ field: "animal", op: "eq", value: true });
+  });
+
+  it("no earlier source: no condition affordance on the first item", () => {
+    render(<QuestionEditor question="" fields={BASE} sections={["methods"]} onChange={() => {}} />);
+    expect(screen.queryByText("conditionAdd")).not.toBeInTheDocument();
+  });
+
+  it("an active condition renders the source/op/value controls and a clear action", () => {
+    const fields = [
+      { key: "n_groups", label: "N", type: "integer" as const },
+      {
+        key: "detail",
+        label: "Detail",
+        type: "text" as const,
+        condition: { field: "n_groups", op: "gt", value: 3 },
+      },
+    ];
+    render(<QuestionEditor question="" fields={fields} sections={["methods"]} onChange={() => {}} />);
+    expect(screen.getByText("conditionTitle")).toBeInTheDocument();
+    expect(screen.getByText("conditionClear")).toBeInTheDocument();
+    expect((screen.getByLabelText("conditionValue") as HTMLInputElement).value).toBe("3");
+  });
+
+  it("moving the source AFTER its dependent strips the condition (never a 400)", () => {
+    const onChange = jest.fn();
+    const fields = [
+      ...BASE,
+      {
+        key: "group_size",
+        label: "N",
+        type: "integer" as const,
+        condition: { field: "animal", op: "eq", value: true },
+      },
+    ];
+    render(<QuestionEditor question="" fields={fields} sections={["methods"]} onChange={onChange} />);
+    fireEvent.click(screen.getAllByRole("button", { name: "moveUp" })[1]);
+    const next = onChange.mock.calls[0][0].fields;
+    expect(next[0].key).toBe("group_size");
+    expect(next[1].condition).toBeUndefined();
+  });
+
+  it("exclusion group: recap row with in-place value + remove, fulltext info line per sections", () => {
+    const onChange = jest.fn();
+    const fields = [
+      {
+        key: "study_type",
+        label: "Study",
+        type: "choice" as const,
+        options: ["in vivo", "in vitro"],
+        triage: true,
+        triage_when: "in vitro",
+      },
+      { key: "n", label: "N", type: "integer" as const },
+    ];
+    render(<QuestionEditor question="" fields={fields} sections={["methods"]} onChange={onChange} />);
+    expect(screen.getByText("triageGroupTitle")).toBeInTheDocument();
+    // sections without abstract: abstract-only documents are excluded from the diagram
+    expect(screen.getByText("triageFulltextExcluded")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("triageRemove"));
+    const next = onChange.mock.calls[0][0].fields;
+    expect(next[0].triage).toBeFalsy();
+    expect(next[0].triage_when).toBeUndefined();
+  });
+
+  it("fulltext info line flips when the abstract is among the read sections", () => {
+    render(
+      <QuestionEditor
+        question=""
+        fields={[{ key: "b", label: "B", type: "boolean" as const }]}
+        sections={["abstract"]}
+        onChange={() => {}}
+      />
+    );
+    expect(screen.getByText("triageFulltextIncluded")).toBeInTheDocument();
+    expect(screen.queryByText("triageFulltextExcluded")).not.toBeInTheDocument();
+  });
+
+  it("no condition affordance on a primary item (conflict: never a save 400)", () => {
+    render(
+      <QuestionEditor
+        question=""
+        fields={[
+          { key: "animal", label: "Animal", type: "boolean" as const },
+          { key: "rank", label: "Rank", type: "boolean" as const, primary: true },
+        ]}
+        sections={["methods"]}
+        onChange={() => {}}
+      />
+    );
+    expect(screen.queryByText(/conditionAdd/)).not.toBeInTheDocument();
+  });
+
+  it("no triage control on a conditional item (conflict: never a save 400)", () => {
+    render(
+      <QuestionEditor
+        question=""
+        fields={[
+          { key: "n_groups", label: "N", type: "integer" as const },
+          {
+            key: "kind",
+            label: "Kind",
+            type: "choice" as const,
+            options: ["a", "b"],
+            condition: { field: "n_groups", op: "gt", value: 3 },
+          },
+          { key: "b2", label: "B2", type: "boolean" as const },
+        ]}
+        sections={["methods"]}
+        onChange={() => {}}
+      />
+    );
+    expect(screen.getAllByText("triageLabel")).toHaveLength(1); // only b2
+  });
+
+  it("triage control only on boolean/choice items; toggling it shows the value select", () => {
+    const Harness = () => {
+      const [fields, setFields] = useState<SchemaField[]>([
+        ...BASE,
+        { key: "n", label: "N", type: "integer" as const },
+      ]);
+      return (
+        <QuestionEditor
+          question=""
+          fields={fields}
+          sections={["methods"]}
+          onChange={(next) => setFields(next.fields)}
+        />
+      );
+    };
+    render(<Harness />);
+    expect(screen.getAllByText("triageLabel")).toHaveLength(1); // boolean only, never integer
+    fireEvent.click(screen.getAllByText("triageLabel")[0].closest("label")!);
+    expect(screen.getAllByLabelText("triageWhen")).toHaveLength(1); // its value select appeared
+  });
+});

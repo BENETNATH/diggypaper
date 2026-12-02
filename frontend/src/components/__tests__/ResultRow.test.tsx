@@ -102,3 +102,17 @@ describe("ResultRow — identifier link (fix 2026-11-21)", () => {
     expect(rowLinkClicks()).toBe(1);
   });
 });
+
+// spec 2026-12-01-prisma-criteres-exclusion A6 — the excluded badge on the row
+describe("ResultRow — PRISMA exclusion badge", () => {
+  it("shows the badge when the article matches a criterion, absent otherwise", () => {
+    row({ ...BASE, triage_excluded: { key: "study_type", label: "Study type", when: "in vitro" } });
+    expect(screen.getByText(/triageExcluded/)).toBeInTheDocument();
+    expect(screen.getByTitle("triageExcludedHelp")).toBeInTheDocument();
+  });
+
+  it("no badge when the article is not excluded", () => {
+    row({ ...BASE });
+    expect(screen.queryByText(/triageExcluded/)).not.toBeInTheDocument();
+  });
+});

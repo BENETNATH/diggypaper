@@ -2,7 +2,7 @@
 
 import { useTranslations } from "next-intl";
 import { RankMetric, SchemaField } from "@/lib/api";
-import { cleanOptions } from "@/lib/schema";
+import { cleanOptions, CONDITION_OPS } from "@/lib/schema";
 import { RANK_METRICS } from "@/lib/benchmark";
 import { Button } from "@/components/ui/Button";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/Field";
@@ -44,6 +44,24 @@ const uniqueKey = (base: string, taken: Set<string>) => {
   for (let n = 2; taken.has(key); n += 1) key = `${base}_${n}`.slice(0, 40);
   return key;
 };
+
+const CONDITION_VALUE_TYPES = new Set(["boolean", "choice", "multichoice", "integer"]);
+const TRIAGE_TYPES = new Set(["boolean", "choice"]);
+
+/** Every condition whose source moved AFTER its dependent is stripped (spec
+ * 2026-12-01: automatic UI removal, never a save 400). */
+function stripBrokenConditions(fields: SchemaField[]): SchemaField[] {
+  const seen = new Set<string>();
+  return fields.map((f) => {
+    if (f.condition && !seen.has(f.condition.field)) {
+      const { condition, ...rest } = f;
+      void condition;
+      return rest;
+    }
+    seen.add(f.key);
+    return f;
+  });
+}
 
 /** Controlled editor: question, answer fields, text parts read by the models. */
 export function QuestionEditor({
@@ -87,6 +105,13 @@ export function QuestionEditor({
           delete next.primary; // the ranking criterion is a boolean / choice / multichoice item
           delete next.metric;
         }
+        if (!TRIAGE_TYPES.has(next.type)) {
+          delete next.triage; // an exclusion criterion requires a boolean / choice item
+          delete next.triage_when;
+        }
+        if (next.triage && next.condition) {
+          delete next.condition; // a conditional item cannot carry an exclusion criterion
+        }
         return next;
       }),
     });
@@ -110,7 +135,7 @@ export function QuestionEditor({
     if (j < 0 || j >= fields.length) return;
     const next = [...fields];
     [next[i], next[j]] = [next[j], next[i]];
-    set({ fields: next });
+    set({ fields: stripBrokenConditions(next) });
   }
 
   /** R4: duplicate an item right after itself (same type/options, a fresh key). */
@@ -149,7 +174,23 @@ export function QuestionEditor({
         <p className="text-sm font-medium text-foreground">{t("fieldsTitle")}</p>
         <p className="mb-2 text-xs text-muted">{t("fieldsHint")}</p>
         <div className="flex flex-col gap-3">
-          {fields.map((f, i) => (
+          {fields.map((f, i) => {
+            const earlier = fields.slice(0, i).filter((x) => CONDITION_VALUE_TYPES.has(x.type));
+            const condSrc = f.condition ? fields.find((x) => x.key === f.condition!.field) : undefined;
+            const setCondition = (patch: Partial<NonNullable<SchemaField["condition"]>>) =>
+              patchField(i, {
+                condition: { ...f.condition, ...patch } as SchemaField["condition"],
+              });
+            const clearCondition = () => {
+              const { condition, ...rest } = f;
+              void condition;
+              patchField(i, rest);
+            };
+            const toggleTriage = () => {
+              if (f.triage) patchField(i, { triage: false, triage_when: undefined });
+              else patchField(i, { triage: true, triage_when: f.type === "boolean" ? true : f.options?.[0] });
+            };
+            return (
             <div key={i} className="grid gap-3 rounded-lg bg-surface-muted p-3 sm:grid-cols-[1fr_9rem_auto]">
               <Field label={t("fieldLabel")}>
                 <Input value={f.label} onChange={(e) => patchField(i, { label: e.target.value })} />
@@ -209,7 +250,7 @@ export function QuestionEditor({
                 </label>
                 <span className="basis-full text-xs text-muted">{t("badgeHint")}</span>
               </div>
-              {f.type !== "text" && f.type !== "integer" && (
+              {f.type !== "text" && f.type !== "integer" && !f.condition && (
                 <div className="flex flex-wrap items-center gap-3 text-sm sm:col-span-3">
                   <label className="flex items-center gap-2 text-foreground">
                     <input
@@ -262,8 +303,163 @@ export function QuestionEditor({
                   </Field>
                 </div>
               )}
+
+              {/* Skip logic (spec 2026-12-01): "ask only if" an earlier item answers X. */}
+              <div className="flex flex-wrap items-center gap-2 text-sm sm:col-span-3">
+                {f.condition ? (
+                  <>
+                    <span className="text-xs font-semibold uppercase tracking-wide text-muted">{t("conditionTitle")}</span>
+                    <Select
+                      className="!w-auto !py-1"
+                      aria-label={t("conditionField")}
+                      value={f.condition.field}
+                      onChange={(e) => {
+                        const src = fields.find((x) => x.key === e.target.value)!;
+                        patchField(i, {
+                          condition: {
+                            field: src.key,
+                            op: CONDITION_OPS[src.type][0],
+                            value:
+                              src.type === "boolean"
+                                ? true
+                                : src.type === "integer"
+                                  ? 1
+                                  : [src.options?.[0] ?? ""],
+                          },
+                        });
+                      }}
+                    >
+                      {earlier.map((x) => (
+                        <option key={x.key} value={x.key}>
+                          {x.label || x.key}
+                        </option>
+                      ))}
+                    </Select>
+                    <Select
+                      className="!w-auto !py-1"
+                      aria-label={t("conditionOp")}
+                      value={f.condition.op}
+                      onChange={(e) => setCondition({ op: e.target.value })}
+                    >
+                      {CONDITION_OPS[condSrc?.type ?? "boolean"].map((op) => (
+                        <option key={op} value={op}>
+                          {t(`conditionOp_${op}`)}
+                        </option>
+                      ))}
+                    </Select>
+                    {condSrc?.type === "boolean" && (
+                      <Select
+                        className="!w-auto !py-1"
+                        aria-label={t("conditionValue")}
+                        value={String(f.condition.value)}
+                        onChange={(e) => setCondition({ value: e.target.value === "true" })}
+                      >
+                        <option value="true">{t("conditionValueTrue")}</option>
+                        <option value="false">{t("conditionValueFalse")}</option>
+                      </Select>
+                    )}
+                    {condSrc?.type === "integer" && (
+                      <Input
+                        className="!w-24"
+                        type="number"
+                        step={1}
+                        aria-label={t("conditionValue")}
+                        value={String(f.condition.value)}
+                        onChange={(e) => setCondition({ value: Number(e.target.value) })}
+                      />
+                    )}
+                    {(condSrc?.type === "choice" || condSrc?.type === "multichoice") && (
+                      <span className="flex flex-wrap items-center gap-2">
+                        {(condSrc?.options ?? []).map((o) => {
+                          const list = Array.isArray(f.condition!.value) ? (f.condition!.value as string[]) : [];
+                          const on = list.includes(o);
+                          return (
+                            <label key={o} className="flex items-center gap-1 text-xs">
+                              <input
+                                type="checkbox"
+                                className="h-4 w-4 rounded border-border text-primary focus:ring-2 focus:ring-focus"
+                                checked={on}
+                                onChange={() => {
+                                  const next = on ? list.filter((x) => x !== o) : [...list, o];
+                                  if (next.length) setCondition({ value: next });
+                                }}
+                              />
+                              {o}
+                            </label>
+                          );
+                        })}
+                      </span>
+                    )}
+                    <Button type="button" variant="ghost" size="sm" onClick={clearCondition}>
+                      {t("conditionClear")}
+                    </Button>
+                  </>
+                ) : earlier.length > 0 && !f.triage && !f.primary ? (
+                  <button
+                    type="button"
+                    className="text-xs text-primary hover:underline"
+                    onClick={() => {
+                      const src = earlier[earlier.length - 1];
+                      patchField(i, {
+                        condition: {
+                          field: src.key,
+                          op: CONDITION_OPS[src.type][0],
+                          value:
+                            src.type === "boolean" ? true : src.type === "integer" ? 1 : [src.options?.[0] ?? ""],
+                        },
+                      });
+                    }}
+                  >
+                    + {t("conditionAdd")}
+                  </button>
+                ) : null}
+              </div>
+
+              {/* PRISMA exclusion criterion (spec 2026-12-01): boolean / choice only,
+                  never on a conditional item (the server refuses the pair). */}
+              {TRIAGE_TYPES.has(f.type) && !f.condition && (
+                <div className="flex flex-wrap items-center gap-2 text-sm sm:col-span-3">
+                  <label className="flex items-center gap-2 text-foreground">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 rounded border-border text-primary focus:ring-2 focus:ring-focus"
+                      checked={!!f.triage}
+                      onChange={toggleTriage}
+                    />
+                    {t("triageLabel")}
+                  </label>
+                  {f.triage && (
+                    <>
+                      <Select
+                        className="!w-auto !py-1"
+                        aria-label={t("triageWhen")}
+                        value={String(f.triage_when)}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          patchField(i, { triage_when: f.type === "boolean" ? v === "true" : v });
+                        }}
+                      >
+                        {f.type === "boolean" ? (
+                          <>
+                            <option value="true">{t("triageWhenTrue")}</option>
+                            <option value="false">{t("triageWhenFalse")}</option>
+                          </>
+                        ) : (
+                          f.options?.map((o) => (
+                            <option key={o} value={o}>
+                              {o}
+                            </option>
+                          ))
+                        )}
+                      </Select>
+                      <span className="basis-full text-xs text-muted">{t("triageHint")}</span>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
-          ))}
+            );
+          })}
         </div>
         <div className="mt-2">
           <Button
@@ -280,6 +476,57 @@ export function QuestionEditor({
             + {t("addField")}
           </Button>
         </div>
+
+        {/* PRISMA exclusion criteria (spec R5): recap of the declared criteria,
+            editable in place, + the fulltext decision line derived from the read sections. */}
+        {fields.length > 0 && (
+          <div className="mt-4 rounded-lg border border-border p-3">
+            <p className="text-sm font-medium text-foreground">{t("triageGroupTitle")}</p>
+            {fields.map((f, i) =>
+              f.triage ? (
+                <div key={f.key} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-foreground">{f.label || f.key}</span>
+                  <span className="text-muted">=</span>
+                  <Select
+                    className="!w-auto !py-1"
+                    aria-label={`${t("triageWhen")}: ${f.label || f.key}`}
+                    value={String(f.triage_when)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      patchField(i, { triage_when: f.type === "boolean" ? v === "true" : v });
+                    }}
+                  >
+                    {f.type === "boolean" ? (
+                      <>
+                        <option value="true">{t("triageWhenTrue")}</option>
+                        <option value="false">{t("triageWhenFalse")}</option>
+                      </>
+                    ) : (
+                      f.options?.map((o) => (
+                        <option key={o} value={o}>
+                          {o}
+                        </option>
+                      ))
+                    )}
+                  </Select>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => patchField(i, { triage: false, triage_when: undefined })}
+                  >
+                    {t("triageRemove")}
+                  </Button>
+                </div>
+              ) : null,
+            )}
+            <p className="mt-2 text-xs text-muted">
+              {sections.includes("abstract") || sections.includes("all")
+                ? t("triageFulltextIncluded")
+                : t("triageFulltextExcluded")}
+            </p>
+          </div>
+        )}
       </div>
 
       <div>

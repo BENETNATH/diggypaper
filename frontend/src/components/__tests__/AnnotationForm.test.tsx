@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AnnotationForm } from "@/components/AnnotationForm";
 import { SchemaField } from "@/lib/api";
 
@@ -90,5 +90,35 @@ describe("AnnotationForm — extraits affichés une seule fois (bug 2026-12-01)"
     );
     expect(screen.getAllByText("flat quote")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "flat quote" })).toBeInTheDocument();
+  });
+});
+
+// spec 2026-12-01-questions-conditionnelles — the payload holds only the
+// ACTIVE fields: a stale value on a masked field is never submitted.
+describe("AnnotationForm — skip logic payload", () => {
+  it("an inactive field's key is absent from the submitted annotation", async () => {
+    const fields: SchemaField[] = [
+      { key: "animal", label: "Animal", type: "boolean" },
+      {
+        key: "group_size",
+        label: "Group size",
+        type: "integer",
+        condition: { field: "animal", op: "eq", value: true },
+      },
+    ];
+    const onSubmit = jest.fn().mockResolvedValue(undefined);
+    render(
+      <AnnotationForm
+        fields={fields}
+        onSubmit={onSubmit}
+        initial={{ animal: false, group_size: 9, confidence_score: 0.8 }}
+      />
+    );
+    expect(screen.queryByLabelText("Group size")).not.toBeInTheDocument();
+    fireEvent.submit(document.querySelector("form")!);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    const payload = onSubmit.mock.calls[0][0];
+    expect(payload.animal).toBe(false);
+    expect("group_size" in payload).toBe(false);
   });
 });

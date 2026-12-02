@@ -626,3 +626,33 @@ async def test_import_and_pdf_upload_need_lead(client, session, alice, bob):
         await client.post(f"{API}/projects/{p.id}/import", json={"query": "x"})
     ).status_code == 403
     assert (await client.post(f"{API}/projects/{p.id}/export/crate")).status_code == 403
+
+
+async def test_delete_project_refused_while_analysis_running(client, session, admin_user, alice):
+    """Regression 2026-12-02: a project with a RUNNING (or PENDING) analysis job
+    cannot be deleted — the deletion is refused with 409 until the job is
+    stopped/finished (the worker keeps writing predictions on a deleted project)."""
+    from datetime import UTC, datetime
+
+    from app.db.models import InferenceJob, InferenceJobStatus
+
+    p = await _project(session, alice)
+    await session.commit()
+    job = InferenceJob(
+        project_id=p.id,
+        model_used="m",
+        status=InferenceJobStatus.RUNNING,
+        created_at=datetime.now(UTC),
+    )
+    session.add(job)
+    await session.commit()
+    pid = p.id
+    await _login(client, "alice@lab.fr", "alice-pass-123")
+    r = await client.delete(f"{API}/projects/{pid}")
+    assert r.status_code == 409
+    assert (await client.get(f"{API}/projects/{pid}")).status_code == 200
+    # the job finished: the deletion goes through
+    job.status = InferenceJobStatus.COMPLETED
+    session.add(job)
+    await session.commit()
+    assert (await client.delete(f"{API}/projects/{pid}")).status_code == 204

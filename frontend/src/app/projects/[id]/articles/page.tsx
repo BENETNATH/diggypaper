@@ -137,6 +137,10 @@ function ResultsContent() {
   const [accept, setAccept] = useState<number | null>(0.85); // project accept threshold (R3)
   const [pdfOpen, setPdfOpen] = useState(false);
   const [prismaOpen, setPrismaOpen] = useState(false);
+  // Cache-bust of the PRISMA modal (spec 2026-12-01 A6): criteria edited after an
+  // analysis are recalculated server-side — the SVG URL carries a fresh stamp so
+  // the browser never shows the diagram cached before the edit.
+  const [prismaStamp, setPrismaStamp] = useState(0);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [answers, setAnswers] = useState<Answers>({}); // applied to the request
   const [draft, setDraft] = useState<Answers>({}); // input (text debounced by 300 ms)
@@ -424,7 +428,14 @@ function ResultsContent() {
           <ExportMenu projectId={projectId} status={filter === "ALL" ? undefined : filter} answers={answers} text={text} fulltext={fulltext} />
           <Menu label={t("tools")}>
             <MenuItem onClick={() => setPdfOpen(true)}>{t("bulkTitle")}</MenuItem>
-            <MenuItem onClick={() => setPrismaOpen(true)}>{t("prisma")}</MenuItem>
+            <MenuItem
+              onClick={() => {
+                setPrismaStamp(Date.now());
+                setPrismaOpen(true);
+              }}
+            >
+              {t("prisma")}
+            </MenuItem>
             {total > 0 && <MenuItem onClick={newSearchFromFilters}>{t("newSearchOnThese", { n: total })}</MenuItem>}
           </Menu>
         </div>
@@ -582,9 +593,17 @@ function ResultsContent() {
         <Modal title={t("prisma")} onClose={() => setPrismaOpen(false)} wide>
           <div className="flex flex-col items-start gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={prismaUrl(projectId, locale, searchId)} alt={t("prisma")} className="aspect-[3/4] w-full rounded bg-surface-muted object-contain" />
+            <img
+              src={prismaUrl(projectId, locale, searchId, prismaStamp)}
+              alt={t("prisma")}
+              className="aspect-[3/4] w-full rounded bg-surface-muted object-contain"
+            />
             <div className="flex gap-4 text-sm">
-              <a href={prismaUrl(projectId, locale, searchId)} download="prisma.svg" className="text-primary hover:underline">
+              <a
+                href={prismaUrl(projectId, locale, searchId, prismaStamp)}
+                download="prisma.svg"
+                className="text-primary hover:underline"
+              >
                 ⬇ {t("prismaDownload")}
               </a>
               <a href={prismaPdfUrl(projectId, locale, searchId)} download className="text-primary hover:underline">

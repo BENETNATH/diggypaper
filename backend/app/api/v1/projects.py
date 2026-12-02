@@ -19,8 +19,10 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import String, Text, cast, false, func, literal_column, select
+from sqlalchemy import String, Text, and_, cast, false, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
 
 from app.api.deps import get_current_user, get_db
 from app.api.v1.auth import _rate_limit_dependency
@@ -38,6 +40,7 @@ from app.db.models import (
     ImportJob,
     ImportJobStatus,
     InferenceJob,
+    InferenceJobStatus,
     LanguageCode,
     Project,
     ProjectMember,
@@ -50,6 +53,7 @@ from app.db.models import (
 from app.europepmc import EpmcError
 from app.hal import HalError
 from app.openalex import OpenAlexError
+from app.prisma import _triage_matches, triage_spec
 from app.pubmed import NCBIError, _esearch_max
 from app.refimport import dedupe, parse_references
 from app.schema import check_fields, normalize_triage_policy, project_fields
@@ -533,6 +537,22 @@ async def delete_project(project_id: uuid.UUID, db: DbDep, user: UserDep) -> Non
             raise HTTPException(
                 status_code=403, detail="Only the creator or a LEAD can delete a project"
             )
+    # Regression 2026-12-02: refuse the deletion while a job is still writing on
+    # the project (analysis or import) — the cascade would delete the rows under
+    # the worker's feet. Stop the job first, then delete.
+    active_inference = (
+        await db.execute(
+            select(InferenceJob.id)
+            .where(
+                InferenceJob.project_id == project_id,
+                InferenceJob.status.in_([InferenceJobStatus.PENDING, InferenceJobStatus.RUNNING]),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if active_inference is not None:
+        raise HTTPException(status_code=409, detail="an analysis is still running on this project")
+    await _require_no_active_job(db, project_id)
     await delete_projects(db, [project_id])
     await db.commit()
 
@@ -837,6 +857,63 @@ def text_conditions(q: str | None) -> list:
 STATUS_PATTERN = "^(AUTO_ACCEPTED|AUTO_REJECTED|NEEDS_HUMAN_REVIEW|NONE|TO_REVIEW)$"
 
 
+class _json_array_len(FunctionElement):
+    """Dialect-portable JSON array length: ``json_array_length`` (SQLite, where
+    NULL is serialized as the text 'null') / ``jsonb_array_length`` (PostgreSQL)."""
+
+    name = "json_array_len"
+    inherit_cache = True
+
+
+@compiles(_json_array_len, "sqlite")
+def _jal_sqlite(element, compiler, **kw):
+    return f"json_array_length({compiler.process(element.clauses, **kw)})"
+
+
+@compiles(_json_array_len, "postgresql")
+def _jal_pg(element, compiler, **kw):
+    return f"jsonb_array_length({compiler.process(element.clauses, **kw)})"
+
+
+def _latest_human_dec(search: Search):
+    """Sub-query: the latest human re-read's answers (their answers take
+    precedence over the model's). Shared by ``article_filter`` and the queue count."""
+    return (
+        select(HumanAnnotation.decision_json)
+        .where(
+            HumanAnnotation.article_id == Article.id,
+            in_search(HumanAnnotation.search_id, search),
+        )
+        .order_by(HumanAnnotation.created_at.desc().nulls_last(), HumanAnnotation.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
+def _triage_queue_where(triage: dict | None, hdec, pdec) -> list:
+    """Conditions excluding the criterion-excluded AND fulltext-excluded articles
+    from the review queue (A4): the fulltext rule derived from the sections read
+    + each criterion matched against the reviewer's answer, else the model's."""
+    if not triage:
+        return []
+    ts = triage["text_sections"]
+    reads_abstract = "abstract" in ts or "all" in ts
+    has_text = or_(
+        func.coalesce(_json_array_len(Article.sections), 0) > 0,
+        and_(reads_abstract, Article.abstract.is_not(None), Article.abstract != ""),
+    )
+    conds = [has_text]  # the queue shows only the articles the analysis can read
+    for cr in triage["criteria"]:
+        got = func.coalesce(cast(func.coalesce(hdec, pdec).op("->>")(cr["key"]), String), "")
+        if cr["when"] is True:  # Postgres 'true' ; SQLite (tests) 1
+            conds.append(got.not_in(["true", "1"]))
+        elif cr["when"] is False:  # Postgres 'false' ; SQLite (tests) 0
+            conds.append(got.not_in(["false", "0"]))
+        else:  # choice option / integer: `->>` renders it as text in both dialects
+            conds.append(got != str(cr["when"]))
+    return conds
+
+
 def article_filter(
     search: Search,
     status: str | None,
@@ -844,6 +921,7 @@ def article_filter(
     q: str | None = None,
     fulltext: bool | None = None,
     run: InferenceJob | None = None,
+    triage: dict | None = None,
 ):
     """Conditions of the article list of a search (AI status + answers) and the
     associated sub-queries: only the results and re-reads of THIS search count.
@@ -872,16 +950,7 @@ def article_filter(
     pconf = latest(ArticlePrediction.confidence_score)
     pdec = latest(ArticlePrediction.decision_json)
     pfc = latest(ArticlePrediction.field_confidences)
-    hdec = (  # latest human review: its answers take precedence over the model's
-        select(HumanAnnotation.decision_json)
-        .where(
-            HumanAnnotation.article_id == Article.id,
-            in_search(HumanAnnotation.search_id, search),
-        )
-        .order_by(HumanAnnotation.created_at.desc().nulls_last(), HumanAnnotation.id.desc())
-        .limit(1)
-        .scalar_subquery()
-    )
+    hdec = _latest_human_dec(search)  # latest human review: answers take precedence
     annotated = (
         select(HumanAnnotation.id)
         .where(
@@ -908,6 +977,7 @@ def article_filter(
         where.append(pstatus.is_(None))
     elif status == "TO_REVIEW":  # to review: uncertain AND not yet annotated
         where += [pstatus == "NEEDS_HUMAN_REVIEW", ~annotated]
+        where += _triage_queue_where(triage, hdec, pdec)
     elif status:
         where.append(pstatus == status)
     where += _answer_filters(search, answers, pdec, hdec)
@@ -1010,8 +1080,14 @@ async def list_articles(
         if run_job is None or run_job.project_id != project_id or not job_in_search(run_job, scope):
             raise HTTPException(status_code=404, detail="job not in this search")
 
+    # PRISMA criteria (A4): main search only, never a blind one
+    triage = (
+        triage_spec(scope.fields, scope.text_sections)
+        if scope.is_default and scope.kind != "blind"
+        else None
+    )
     where, pstatus, pconf, pdec, pfc, annotated = article_filter(
-        scope, status, answers, q, fulltext, run_job
+        scope, status, answers, q, fulltext, run_job, triage=triage
     )
     total = (await db.execute(select(func.count()).select_from(Article).where(*where))).scalar_one()
     order = {
@@ -1060,7 +1136,12 @@ async def list_articles(
         await db.execute(
             select(func.count())
             .select_from(Article)
-            .where(lot_condition(scope), pstatus == "NEEDS_HUMAN_REVIEW", ~annotated)
+            .where(
+                lot_condition(scope),
+                pstatus == "NEEDS_HUMAN_REVIEW",
+                ~annotated,
+                *_triage_queue_where(triage, _latest_human_dec(scope), pdec),
+            )
         )
     ).scalar_one()
     if mine is not None:  # blind: no distribution of the AI results
@@ -1073,6 +1154,15 @@ async def list_articles(
 
     def visible(a) -> bool:  # AI / others' data showable for this article?
         return mine is None or a.id in mine
+
+    def triage_hit(a, dec) -> dict | None:
+        """PRISMA badge (A6 source data): the first criterion the article's
+        effective answer (the reviewer's, else the model's) matches."""
+        answers = _human(reviews, a.id) or (dec if visible(a) else None)
+        for cr in (triage or {}).get("criteria", []):
+            if _triage_matches(answers or {}, cr):
+                return {"key": cr["key"], "label": cr["label"], "when": cr["when"]}
+        return None
 
     field_keys = [f["key"] for f in project_fields(scope)]
     pdf_ids = await _stored_pdf_ids(db, [a.id for a, *_ in rows]) if rows else set()
@@ -1107,6 +1197,7 @@ async def list_articles(
                 "human": human_payload(*reviews.get(a.id, (None, None))) if visible(a) else None,
                 "annotated": bool(ann),
                 "review": review_payload(*reviews.get(a.id, (None, None))) if visible(a) else None,
+                "triage_excluded": triage_hit(a, dec),
             }
             for a, st, conf, ann, dec, fc in rows
         ],

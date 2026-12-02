@@ -72,6 +72,12 @@ def check_fields(fields: list[dict]) -> list[dict]:
         if f.get("badge") is True:
             # colored result cell opt-in (spec 2026-11-09-triage-seuils-fonds-champs R3)
             item["badge"] = True
+        # Conditional field (skip logic, spec 2026-12-01-questions-conditionnelles):
+        # asked/validated/counted only if the earlier referenced field holds the
+        # expected value. Triage criterion (PRISMA exclusion, spec 2026-12-01):
+        # an article whose answer equals triage_when is excluded (v1: scalar).
+        _validate_condition(key, ftype, f, out, item)
+        _validate_triage(key, ftype, f, item)
         out.append(item)
     if sum(1 for i in out if i.get("primary")) > 1:
         raise ValueError("only one field can be the primary criterion")
@@ -109,6 +115,148 @@ def normalize_triage_policy(policy: dict | None) -> dict | None:
     return out
 
 
+#: Allowed condition operators per source field type (skip logic v1):
+#: boolean eq; choice in (1+ options, disjunction); multichoice contains_any /
+#: contains_none; integer lt/eq/gt. Text cannot be a source in v1.
+CONDITION_OPS: dict[str, tuple[str, ...]] = {
+    "boolean": ("eq",),
+    "choice": ("in",),
+    "multichoice": ("contains_any", "contains_none"),
+    "integer": ("lt", "eq", "gt"),
+}
+
+
+def _validate_condition(key: str, ftype: str, f: dict, earlier: list[dict], item: dict) -> None:
+    """Skip logic: validates ``condition: {field, op, value}``; raises ValueError."""
+    cond = f.get("condition")
+    if cond is None:
+        return
+    if (
+        not isinstance(cond, dict)
+        or set(cond) - {"field", "op", "value"}
+        or not all(k in cond for k in ("field", "op", "value"))
+    ):
+        raise ValueError(f"field {key}: condition must be {{field, op, value}}")
+    if f.get("primary"):
+        raise ValueError(f"field {key}: a conditional field cannot be the primary criterion")
+    if f.get("triage"):
+        raise ValueError(f"field {key}: a conditional field cannot carry a triage criterion")
+    src = next((e for e in earlier if e["key"] == cond["field"]), None)
+    if src is None:
+        raise ValueError(f"field {key}: condition must reference an earlier field")
+    stype = src["type"]
+    if stype not in CONDITION_OPS:
+        raise ValueError(f"field {key}: condition source type must be one of {CONDITION_OPS}")
+    op, value = cond["op"], cond["value"]
+    if op not in CONDITION_OPS[stype]:
+        raise ValueError(f"field {key}: condition op {op!r} not allowed for a {stype} source")
+    opts = src.get("options") or []
+    if stype == "boolean":
+        if not isinstance(value, bool):
+            raise ValueError(f"field {key}: condition value must be a boolean")
+    elif stype in ("choice", "multichoice"):
+        if not isinstance(value, list) or not value or not all(isinstance(x, str) for x in value):
+            raise ValueError(f"field {key}: condition value must be a non-empty list of options")
+        canonical = {_norm_ws(o) for o in opts}
+        for x in value:
+            if _norm_ws(x) not in canonical:
+                raise ValueError(f"field {key}: condition value must be options of {src['key']}")
+    elif stype == "integer":
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"field {key}: condition value must be an integer")
+    item["condition"] = {"field": src["key"], "op": op, "value": value}
+
+
+def _validate_triage(key: str, ftype: str, f: dict, item: dict) -> None:
+    """PRISMA exclusion criterion: ``triage: true`` + ``triage_when`` (scalar,
+    MD-2). Only boolean / choice in v1 — an integer criterion is refused."""
+    if not f.get("triage"):
+        return
+    if f.get("condition"):
+        raise ValueError(f"field {key}: a conditional field cannot carry a triage criterion")
+    if ftype not in ("boolean", "choice"):
+        raise ValueError(f"field {key}: a triage criterion requires a boolean or choice field")
+    when = f.get("triage_when")
+    if ftype == "boolean":
+        if not isinstance(when, bool):
+            raise ValueError(f"field {key}: triage_when must be a boolean")
+    else:  # choice: one of the field's own options (canonical spelling)
+        opts = [_norm_ws(o) for o in f.get("options") or []]
+        if not isinstance(when, str) or _norm_ws(when) not in opts:
+            raise ValueError(f"field {key}: triage_when must be one of {f.get('options')}")
+        when = next(o for o in f.get("options") or [] if _norm_ws(o) == _norm_ws(when))
+    item["triage"] = True
+    item["triage_when"] = when
+
+
+def condition_holds(src: dict, value, op: str, expected) -> bool:
+    """Pure evaluation of one condition against the source field's answer
+    (``None``/wrong type → False; whitespace-insensitive option matching,
+    same rule as ``validate_decision``)."""
+    if value is None:
+        return False
+    if src["type"] == "boolean":
+        return isinstance(value, bool) and value == expected
+    if src["type"] == "choice":
+        return isinstance(value, str) and _norm_ws(value) in {_norm_ws(o) for o in expected}
+    if src["type"] == "multichoice":
+        if not isinstance(value, list):
+            return False
+        have = {_norm_ws(x) for x in value if isinstance(x, str)}
+        wanted = {_norm_ws(o) for o in expected}
+        return (
+            any(x in wanted for x in have)
+            if op == "contains_any"
+            else not any(x in wanted for x in have)
+        )
+    if src["type"] == "integer":
+        if isinstance(value, bool) or not isinstance(value, int):
+            return False
+        return {"lt": value < expected, "eq": value == expected, "gt": value > expected}[op]
+    return False
+
+
+def active_fields(fields: list[dict], answers: dict) -> list[dict]:
+    """The fields to ask for, given the answers given so far (skip logic).
+
+    Transitive, in field order: a field without ``condition`` is active; a
+    conditional field is active only if its source is itself active AND its
+    answer satisfies the condition (no answer → inactive). The single
+    evaluation point: ``validate_decision``, ``build_system_prompt``,
+    ``compute_metrics`` and the review mask all call THIS."""
+    out: list[dict] = []
+    by_key: dict[str, dict] = {}
+    for f in fields:
+        cond = f.get("condition")
+        if cond is None:
+            out.append(f)
+            by_key[f["key"]] = f
+            continue
+        src = by_key.get(cond["field"])
+        if src is None:  # inactive source (or defined after — refused at save)
+            continue
+        if condition_holds(src, answers.get(src["key"]), cond["op"], cond["value"]):
+            out.append(f)
+            by_key[f["key"]] = f
+    return out
+
+
+def condition_description(fields: list[dict], cond: dict) -> str:
+    """Human-readable condition for the model prompt ("only if …")."""
+    src = next(f for f in fields if f["key"] == cond["field"])
+    if src["type"] == "boolean":
+        return "true" if cond["value"] else "false"
+    if src["type"] == "choice":
+        opts = ", ".join(f'"{o}"' for o in cond["value"])
+        return opts if len(cond["value"]) == 1 else f"one of {opts}"
+    if src["type"] == "multichoice":
+        opts = ", ".join(f'"{o}"' for o in cond["value"])
+        verb = "any of" if cond["op"] == "contains_any" else "none of"
+        return f"{verb} {opts}"
+    op = {"lt": "<", "eq": "=", "gt": ">"}[cond["op"]]
+    return f"{op} {cond['value']}"
+
+
 def validate_decision(fields: list[dict], data: dict) -> list[str]:
     """Validation errors of a decision (gold / annotation) according to the fields.
 
@@ -117,7 +265,7 @@ def validate_decision(fields: list[dict], data: dict) -> list[str]:
     or a reviewer confirming the model's answer — answers with the normalized
     wording; exact matching locked confirmation into a 422 red page."""
     errors = []
-    for f in fields:
+    for f in active_fields(fields, data):
         v = data.get(f["key"])
         norm_opts: set[str] = set()
         if f["type"] in ("choice", "multichoice"):
@@ -174,6 +322,12 @@ def build_system_prompt(question: str | None, fields: list[dict]) -> str:
             if f["type"] == "multichoice"
             else f["label"]
         )
+        if f.get("condition"):
+            src = next(x for x in fields if x["key"] == f["condition"]["field"])
+            comment = (
+                f'{comment} — only if "{src["label"]}" is '
+                f"{condition_description(fields, f['condition'])}; otherwise omit this key"
+            )
         lines.append(f'  "{f["key"]}": {t},  // {comment}')
     schema = "\n".join(
         [
@@ -216,13 +370,28 @@ def _quotes_set(q) -> set:
     return set(q or [])
 
 
+def _quotes_set_active(q, keys: set[str]) -> set:
+    """Same as `_quotes_set` but a per-field dict form is restricted to the given
+    keys (skip logic: inactive fields' quotes do not count); flat legacy lists
+    are kept whole (no per-field information)."""
+    if isinstance(q, dict):
+        return {x for k, v in q.items() if k in keys and isinstance(v, list) for x in v}
+    return set(q or [])
+
+
 def compute_metrics(fields: list[dict], prediction: dict, truth: dict) -> dict:
-    """Accuracy = fraction of exact fields; P/R/F1 on evidence_quotes (as before)."""
-    keys = [f["key"] for f in fields]
+    """Accuracy = fraction of exact fields; P/R/F1 on evidence_quotes (as before).
+
+    Skip logic: activity is evaluated on the GOLD (the reviewer) — only the
+    keys active on the truth count toward accuracy, and dict-form quotes are
+    restricted to those keys (spec B3)."""
+    active = active_fields(fields, truth)
+    keys = [f["key"] for f in active]
     exact = sum(1 for k in keys if _norm(prediction.get(k)) == _norm(truth.get(k)))
-    accuracy = exact / len(keys)
-    pred_q = _quotes_set(prediction.get("evidence_quotes"))
-    gold_q = _quotes_set(truth.get("evidence_quotes"))
+    accuracy = exact / len(keys) if keys else 1.0
+    active_keys = set(keys)
+    pred_q = _quotes_set_active(prediction.get("evidence_quotes"), active_keys)
+    gold_q = _quotes_set_active(truth.get("evidence_quotes"), active_keys)
     if not gold_q:
         precision = recall = f1 = 1.0
     else:

@@ -7,6 +7,7 @@ type FileState =
   | "pending"
   | "uploading"
   | "done"
+  | "matched"
   | "duplicate"
   | "error"
   | "ocrRunning"
@@ -24,6 +25,8 @@ interface FileItem {
   needsOcr?: boolean;
   /** PDF page count (OCR time estimate, spec 2026-11-06-ux-refonte-v4 R2). */
   pageCount?: number;
+  /** Attached to an EXISTING corpus article (auto-match, regression 2026-12-02). */
+  matchedTitle?: string;
 }
 
 const MAX_SIZE = 25 * 1024 * 1024; // 25 MB
@@ -89,11 +92,12 @@ export function DocumentUpload({
         const data = JSON.parse(xhr.responseText);
         queueRef.current.shift();
         patchFile(item, {
-          state: data.duplicate ? "duplicate" : "done",
+          state: data.duplicate ? "duplicate" : data.matched ? "matched" : "done",
           progress: 100,
           articleId: data.id,
           needsOcr: data.needs_ocr === true,
           pageCount: typeof data.page_count === "number" ? data.page_count : undefined,
+          matchedTitle: data.matched ? data.title : undefined,
         });
         settled += 1;
       } catch (err) {
@@ -194,7 +198,9 @@ export function DocumentUpload({
   const showOcrPanel = scanned.length > 0;
 
   const totalAll = files.length;
-  const totalUploaded = files.filter((f) => f.state === "done" || f.state === "duplicate" || f.state === "error").length;
+  const totalUploaded = files.filter(
+    (f) => f.state === "done" || f.state === "matched" || f.state === "duplicate" || f.state === "error"
+  ).length;
 
   return (
     <div className="flex flex-col gap-2">
@@ -280,6 +286,14 @@ export function DocumentUpload({
                       </button>
                     )}
                   </>
+                )}
+                {f.state === "matched" && (
+                  <span
+                    className="text-success"
+                    title={f.matchedTitle ?? undefined}
+                  >
+                    {t("uploadMatched")}
+                  </span>
                 )}
                 {f.state === "duplicate" && <span className="text-muted">{t("uploadDuplicate")}</span>}
                 {f.state === "error" && (

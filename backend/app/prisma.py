@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from html import escape
 
+from app.schema import _norm_ws
 from app.sources import source_name
 
 HUMAN_INCLUDE_AT = 0.5
@@ -188,8 +189,38 @@ LABELS = {
 }
 
 
+def triage_spec(fields: list[dict] | None, text_sections: list[str] | None) -> dict | None:
+    """PRISMA exclusion criteria declared in the question fields (A2): the
+    ``triage: true`` fields + the sections read (the fulltext exclusion is
+    derived from them). ``None`` when the question defines no criterion."""
+    criteria = [
+        {"key": f["key"], "label": f["label"], "type": f["type"], "when": f["triage_when"]}
+        for f in fields or []
+        if f.get("triage")
+    ]
+    if not criteria:
+        return None
+    return {"criteria": criteria, "text_sections": text_sections or ["methods"]}
+
+
+def _triage_matches(answers: dict, cr: dict) -> bool:
+    """One criterion against an answer set: boolean equality or lenient
+    (whitespace-insensitive) option matching - same rule as ``validate_decision``."""
+    v = answers.get(cr["key"])
+    if v is None:
+        return False
+    if cr["type"] == "boolean":
+        return isinstance(v, bool) and v == cr["when"]
+    return isinstance(v, str) and _norm_ws(v) == _norm_ws(cr["when"])
+
+
 def prisma_counts(
-    articles, preds: dict, annos: dict, import_jobs, origin: dict | None = None
+    articles,
+    preds: dict,
+    annos: dict,
+    import_jobs,
+    origin: dict | None = None,
+    triage: dict | None = None,
 ) -> dict:
     """Count of each box of the diagram (cf. ``render_svg``).
 
@@ -222,6 +253,13 @@ def prisma_counts(
     c = {"included": 0, "ai_excluded": 0, "human_excluded": 0, "pending": 0, "untriaged": 0}
     retrieved = 0  # among the non-excluded references: those with full text
     not_excluded = 0
+    # fulltext exclusion derived from the sections read (A2): without
+    # "abstract"/"all", an abstract-only article is not retrieved.
+    reads_abstract = bool(triage) and (
+        "abstract" in triage["text_sections"] or "all" in triage["text_sections"]
+    )
+    triage_excluded = 0
+    triage_reasons = {cr["key"]: 0 for cr in (triage or {}).get("criteria", [])}
     for a in articles:
         human = (annos.get(a.id) or [None])[-1]
         pred = preds.get(a.id)
@@ -236,12 +274,24 @@ def prisma_counts(
             kind = "ai_excluded"
         else:
             kind = "pending"
+        # PRISMA triage criterion (A2): an included/pending article whose answer
+        # matches leaves included/pending/assessed. The answer is the reviewer's
+        # if there is one, else the model's; no answer -> neither excluded nor counted.
+        hit = None
+        if triage and kind in ("included", "pending"):
+            src = human if human is not None else pred
+            answers = getattr(src, "decision_json", None) or {}
+            hit = next((cr for cr in triage["criteria"] if _triage_matches(answers, cr)), None)
+        if hit is not None:
+            triage_excluded += 1
+            triage_reasons[hit["key"]] += 1
+            continue
         c[kind] += 1
         if kind in ("included", "pending"):
             not_excluded += 1
-            retrieved += bool(a.sections)
+            retrieved += bool(a.sections) or (reads_abstract and bool(a.abstract))
     screened = total - c["untriaged"]
-    return {
+    ret = {
         "via_citations": sum(1 for a in articles if getattr(a, "origin", None) == "citation"),
         "via_watch": watch_articles,
         "identified": identified,
@@ -260,6 +310,14 @@ def prisma_counts(
         "pending": c["pending"],
         "included": c["included"],
     }
+    if triage:
+        by_key = {cr["key"]: cr for cr in triage["criteria"]}
+        ret["triage_excluded"] = triage_excluded
+        ret["triage_reasons"] = [
+            {"key": k, "label": by_key[k]["label"], "when": by_key[k]["when"], "n": n}
+            for k, n in triage_reasons.items()
+        ]
+    return ret
 
 
 def describe_criteria(spec: dict, labels: dict, lang: str = "fr") -> list[str]:
@@ -366,7 +424,26 @@ def render_svg(
         ]
     top_h = max(_H, 50 + 16 * len(removed) - 8)
     shift = top_h - _H
-    rows = [20] + [20 + k * (_H + _GAP) + shift for k in range(1, 5)]
+    # "excluded, with reasons" (A3): the fulltext line + one line per criterion
+    # (only the reasons with n > 0); more than 5 lines are truncated with "...".
+    nr_lines = [n("not_retrieved")]
+    if c.get("triage_reasons") is not None:
+        reasons = []
+        if c["not_retrieved"]:
+            reasons.append(f"{L['notretrieved']} (n = {c['not_retrieved']})")
+        for r in c.get("triage_reasons") or []:
+            if not r["n"]:
+                continue
+            when = (
+                L["c_yes"] if r["when"] is True else L["c_no"] if r["when"] is False else r["when"]
+            )
+            reasons.append(f"{_clip(r['label'])} = {when} (n = {r['n']})")
+        reasons = reasons[:5] + ["\u2026"] * (len(reasons) > 5)
+        nr_lines = reasons or [n("not_retrieved")]
+    nr_h = max(_H, 50 + 16 * len(nr_lines) - 8)
+    extra = nr_h - _H
+    rows = [20, 20 + (_H + _GAP) + shift, 20 + 2 * (_H + _GAP) + shift]
+    rows += [20 + 3 * (_H + _GAP) + shift + extra, 20 + 4 * (_H + _GAP) + shift + extra]
     height = rows[-1] + _H + 50
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 {height}" '
@@ -418,7 +495,7 @@ def render_svg(
         )
     )
     parts.append(_box(left, rows[2], _W, _H, L["sought"], [n("sought")]))
-    parts.append(_box(right, rows[2], _W, _H, L["notretrieved"], [n("not_retrieved")], "#f8fafc"))
+    parts.append(_box(right, rows[2], _W, nr_h, L["notretrieved"], nr_lines, "#f8fafc"))
     parts.append(_box(left, rows[3], _W, _H, L["assessed"], [n("assessed")]))
     parts.append(_box(right, rows[3], _W, _H, L["pending"], [n("pending")], "#f8fafc"))
     parts.append(_box(left, rows[4], _W, _H, L["included"], [n("included")], "#dcfce7"))

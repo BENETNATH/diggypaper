@@ -295,6 +295,22 @@ export function ResultRow({
               )}
             </div>
             <div className="flex shrink-0 flex-col gap-1 text-xs sm:items-end">
+              {a.triage_excluded && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-muted"
+                  title={t("triageExcludedHelp")}
+                >
+                  ⛔ {t("triageExcluded", {
+                    label: a.triage_excluded.label,
+                    when:
+                      typeof a.triage_excluded.when === "boolean"
+                        ? a.triage_excluded.when
+                          ? t("yes")
+                          : t("no")
+                        : String(a.triage_excluded.when),
+                  })}
+                </span>
+              )}
               {a.prediction_status && (
                 <span className="inline-flex items-center gap-1.5 text-foreground">
                   <span className={`h-2 w-2 rounded-full ${STATUS_DOT[a.prediction_status] ?? "bg-border"}`} aria-hidden />

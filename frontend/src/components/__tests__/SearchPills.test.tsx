@@ -102,3 +102,25 @@ describe("SearchPills (spec 2026-11-20-2 §1, F1)", () => {
     expect(pill).toHaveAttribute("aria-pressed", "true");
   });
 });
+
+// spec wording-clarte 2026-12-02 — deleting a question from the pill row
+describe("SearchPills — delete question", () => {
+  const derived: SearchInfo = { ...base, id: "s2", name: "Derived", is_default: false };
+
+  it("onDelete wired: a × affordance on a non-default question, none on the default", () => {
+    render(
+      <SearchPills
+        searches={[base, derived]}
+        onPick={() => {}}
+        onDelete={(s) => void s}
+        ariaLabel="questions"
+      />
+    );
+    expect(screen.getByRole("button", { name: "deleteQuestion" })).toBeInTheDocument();
+  });
+
+  it("no onDelete: no × affordance at all", () => {
+    render(<SearchPills searches={[base, derived]} onPick={() => {}} ariaLabel="questions" />);
+    expect(screen.queryByRole("button", { name: "deleteQuestion" })).not.toBeInTheDocument();
+  });
+});

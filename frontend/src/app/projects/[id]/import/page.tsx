@@ -235,7 +235,6 @@ function ImportContent() {
     };
   }, [watching, load, jobsBefore]);
 
-  const lastJob = jobs && jobs.length > 0 ? jobs[jobs.length - 1] : null;
   const locked = project?.status === "PROCESSING";
   const hasCorpus = (project?.article_count ?? 0) > 0;
   const isLead = isProjectLead(project, user);
@@ -315,43 +314,7 @@ function ImportContent() {
 
       {error && <ErrorBanner message={error} />}
 
-      {/* Import en cours / dernier import */}
-      {(watching || lastJob) && (
-        <Card title={t("jobTitle")}>
-          {watching && !activeJob && jobs?.length === jobsBefore ? (
-            <ProgressBar value={null} label={t("phasePending")} />
-          ) : lastJob ? (
-            <JobProgress job={lastJob} onRetry={!activeJob && !watching ? handleRetry : undefined} />
-          ) : null}
-          {lastJob?.status === "COMPLETED" && !polling && (
-            <Link
-              href={withSearch(`/projects/${projectId}/articles`, searchId)}
-              className="mt-3 inline-block text-sm font-medium text-primary hover:underline"
-            >
-              {t("viewArticles")} →
-            </Link>
-          )}
-        </Card>
-      )}
-
-      {/* Full text: supplement via open sources (Europe PMC, Unpaywall, preprints) */}
-      {project && (project.status === "FROZEN" || project.status === "COMPLETED") && (
-        <Card title={t("fulltextTitle")}>
-          <p className="text-sm text-foreground">
-            {t("fulltextCount", { n: project.fulltext_count ?? 0, total: project.article_count ?? 0 })}
-          </p>
-          <p className="mt-1 text-xs text-muted">{t("fulltextExplain")}</p>
-          <Button
-            className="mt-3"
-            variant="secondary"
-            onClick={handleFulltext}
-            disabled={polling || !!activeJob || (project.fulltext_count ?? 0) >= (project.article_count ?? 0)}
-          >
-            {t("fulltextButton")}
-          </Button>
-        </Card>
-      )}
-
+      {/* 1. Add articles — the primary action comes first (spec wording-clarte */}
       {/* 1. Query */}
       <Card title={hasCorpus ? t("queryTitleMore") : t("queryTitle")}>
         {locked ? (
@@ -491,13 +454,46 @@ function ImportContent() {
         )}
       </Card>
 
-      {/* Historique */}
-      {jobs && jobs.length > 1 && (
+
+      {/* Full text: supplement via open sources (Europe PMC, Unpaywall, preprints) */}
+      {project && (project.status === "FROZEN" || project.status === "COMPLETED") && (
+        <Card title={t("fulltextTitle")}>
+          <p className="text-sm text-foreground">
+            {t("fulltextCount", { n: project.fulltext_count ?? 0, total: project.article_count ?? 0 })}
+          </p>
+          <p className="mt-1 text-xs text-muted">{t("fulltextExplain")}</p>
+          <Button
+            className="mt-3"
+            variant="secondary"
+            onClick={handleFulltext}
+            disabled={polling || !!activeJob || (project.fulltext_count ?? 0) >= (project.article_count ?? 0)}
+          >
+            {t("fulltextButton")}
+          </Button>
+        </Card>
+      )}
+
+
+      {/* History (spec wording-clarte 2026-12-02): one single section for the
+          imports — the live status of the latest job AND the past ones. No
+          duplicated progress blocks. */}
+      {jobs && jobs.length > 0 && (
         <Card title={t("historyTitle")}>
+          {watching && !activeJob && jobs?.length === jobsBefore && (
+            <ProgressBar value={null} label={t("phasePending")} />
+          )}
           <ul className="divide-y divide-border">
-            {[...jobs].reverse().slice(1).map((j) => (
+            {[...jobs].reverse().map((j, i) => (
               <li key={j.id} className="py-3">
-                <JobProgress job={j} />
+                <JobProgress job={j} onRetry={i === 0 && !activeJob && !watching ? handleRetry : undefined} />
+                {i === 0 && j.status === "COMPLETED" && !polling && (
+                  <Link
+                    href={withSearch(`/projects/${projectId}/articles`, searchId)}
+                    className="mt-3 inline-block text-sm font-medium text-primary hover:underline"
+                  >
+                    {t("viewArticles")} →
+                  </Link>
+                )}
               </li>
             ))}
           </ul>

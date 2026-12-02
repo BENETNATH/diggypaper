@@ -22,6 +22,7 @@ from app.db.models import (
     ProjectMember,
     ProjectMemberRole,
     PromptTemplate,
+    Search,
 )
 from app.tasks.inference import _run_inference
 
@@ -283,6 +284,46 @@ async def test_inference_runs_only_on_the_search_lot(engine, session, corpus, fa
         .all()
     )
     assert len(legacy) == 4
+
+
+async def test_annotation_save_tolerates_inactive_conditional_field(client, session, corpus):
+    """B1 (audit 2026-12-02): a re-read that omits an INACTIVE conditional field must
+    not 500 — the save keeps only the answered keys (the model prompt and the
+    frontend both omit inactive fields)."""
+    project, arts = corpus
+    base = f"/api/v1/projects/{project.id}"
+    fields = [
+        {"key": "ai", "label": "AI", "type": "boolean", "primary": True},
+        {
+            "key": "group_size",
+            "label": "Group size",
+            "type": "integer",
+            "condition": {"field": "ai", "op": "eq", "value": True},
+        },
+    ]
+    project.fields = fields
+    default = (
+        (await session.execute(select(Search).where(Search.project_id == project.id)))
+        .scalars()
+        .all()
+    )
+    for s in default:
+        s.fields = fields
+    await session.commit()
+    # ai=false → group_size inactive, absent from the payload
+    r = await client.post(f"{base}/articles/{arts[0].id}/annotation", json={"ai": False})
+    assert r.status_code == 201, r.text
+    dec = r.json()["decision_json"]
+    assert dec["ai"] is False
+    assert "group_size" not in dec
+    # active conditional field still required and stored
+    r2 = await client.post(f"{base}/articles/{arts[1].id}/annotation", json={"ai": True})
+    assert r2.status_code == 422
+    r3 = await client.post(
+        f"{base}/articles/{arts[1].id}/annotation", json={"ai": True, "group_size": 12}
+    )
+    assert r3.status_code == 201
+    assert r3.json()["decision_json"]["group_size"] == 12
 
 
 async def test_gold_from_reviews_any_member_with_source_link(client, session, corpus):

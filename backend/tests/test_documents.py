@@ -3,7 +3,7 @@
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.db.models import Article, ArticleFile, Project, ProjectMember, ProjectMemberRole
 
@@ -641,3 +641,123 @@ async def test_pdf_download_requires_membership(client, session, do_login, resea
     await do_login("out@lab.fr", "out-pass-123", consent=True)
     r = await client.get(f"/api/v1/projects/{project.id}/articles/{art.id}/pdf")
     assert r.status_code == 403
+
+
+# ============================================================================
+# Rattachement automatique (régression 2026-12-02) : un document déposé qui est
+# le texte intégral d'un article existant « résumé seul » est rattaché à cet
+# article — plus jamais un doublon « article abstract + PDF avec le titre ».
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_upload_pdf_matches_existing_abstract_only_article(
+    client, session, researcher_user, do_login
+):
+    from tests.test_fulltext import make_pdf
+
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = Project(title="P", created_by=researcher_user.id)
+    await _make_project(session, project, researcher_user)
+
+    art = Article(
+        project_id=project.id,
+        pmid="111",
+        title="Machine learning in mice behavior",
+        doi="10.1/abc",
+        abstract="short abstract",
+        sections=None,
+        fulltext_source=None,
+    )
+    session.add(art)
+    await session.commit()
+
+    pdf = make_pdf(
+        ["Machine learning in mice behavior", "Abstract"]
+        + [BODY[i : i + 80] for i in range(0, 2400, 80)]
+    )
+    resp = await client.post(
+        f"/api/v1/projects/{project.id}/documents",
+        params={"filename": "scan823.pdf"},
+        content=pdf,
+        headers={"content-type": "application/pdf"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    # attached to the EXISTING article, no new one
+    assert data["matched"] is True
+    assert data["id"] == str(art.id)
+    assert data["title"] == "Machine learning in mice behavior"
+    assert data["has_fulltext"] is True
+    assert data["fulltext_source"] == "pdf:upload"
+    count = (
+        await session.execute(
+            select(func.count()).select_from(Article).where(Article.project_id == project.id)
+        )
+    ).scalar_one()
+    assert count == 1
+
+
+@pytest.mark.asyncio
+async def test_upload_pdf_no_match_still_creates_article(
+    client, session, researcher_user, do_login
+):
+    """No existing article in the project: the historical behaviour (create) stays."""
+    from tests.test_fulltext import make_pdf
+
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = Project(title="P", created_by=researcher_user.id)
+    await _make_project(session, project, researcher_user)
+
+    pdf = make_pdf(["Methods"] + [BODY[i : i + 80] for i in range(0, 2400, 80)])
+    resp = await client.post(
+        f"/api/v1/projects/{project.id}/documents",
+        params={"filename": "paper.pdf"},
+        content=pdf,
+        headers={"content-type": "application/pdf"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data.get("matched") is False
+    assert data["title"] == "paper"  # new standalone article, as before
+
+
+@pytest.mark.asyncio
+async def test_upload_pdf_article_with_fulltext_never_replaced(
+    client, session, researcher_user, do_login
+):
+    """A matching article that ALREADY has a full text is left alone: the upload
+    creates its own article instead of silently replacing the existing source."""
+    from tests.test_fulltext import make_pdf
+
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = Project(title="P", created_by=researcher_user.id)
+    await _make_project(session, project, researcher_user)
+
+    art = Article(
+        project_id=project.id,
+        title="Machine learning in mice behavior",
+        doi="10.1/abc",
+        abstract="short abstract",
+        sections=[{"title": "m", "kind": "methods", "text": BODY}],
+        fulltext_source="europepmc",
+    )
+    session.add(art)
+    await session.commit()
+
+    pdf = make_pdf(
+        ["Machine learning in mice behavior", "Abstract"]
+        + [BODY[i : i + 80] for i in range(0, 2400, 80)]
+    )
+    resp = await client.post(
+        f"/api/v1/projects/{project.id}/documents",
+        params={"filename": "other.pdf"},
+        content=pdf,
+        headers={"content-type": "application/pdf"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["id"] != str(art.id)  # the existing article is untouched
+    assert data.get("matched") is False
+    await session.refresh(art)
+    assert art.fulltext_source == "europepmc"

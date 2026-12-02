@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user, get_db, rate_limit_user
 from app.api.v1.projects import _require_lead_or_admin, _require_project_member
 from app.db.models import Article, ArticleFile, User
+from app.fulltext import TITLE_COVERAGE, apply_uploaded_pdf, match_scores
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +141,41 @@ async def _upload_document(request: Request, db: AsyncSession, user: User, proje
             "duplicate": False,
         }
 
+    # Rattachement automatique (régression 2026-12-02) : avant de créer un nouvel
+    # article, on cherche s'il est le texte intégral d'un article existant du
+    # projet (DOI en tête de document, ou couverture du titre) qui n'a PAS
+    # encore de texte intégral — l'import par liste de DOI laisse des articles
+    # « résumé seul » que le dépôt du PDF doit compléter, pas doubler.
+    rows = (
+        await db.execute(
+            select(Article.id, Article.title, Article.doi).where(
+                Article.project_id == project_id,
+                Article.fulltext_source.is_(None),
+            )
+        )
+    ).all()
+    scores = [t for t in match_scores(sections, [tuple(r) for r in rows]) if t[0] >= TITLE_COVERAGE]
+    if scores and (len(scores) == 1 or scores[1][0] < scores[0][0] - 0.05):
+        target = await db.get(Article, scores[0][1])
+        if target is not None and not bool(target.sections):
+            await apply_uploaded_pdf(db, target, sections, data)
+            await db.commit()
+            from app.tasks.vectorize import vectorize_task
+
+            # RAG: the completed sections are new — embed them (spec 2026-11-07 §6)
+            vectorize_task.delay(str(project_id), [str(target.id)])
+            return {
+                "id": str(target.id),
+                "title": target.title,
+                "has_fulltext": bool(target.sections),
+                "fulltext_source": target.fulltext_source,
+                "fulltext_note": target.fulltext_note,
+                "methods_text": target.methods_text,
+                "page_count": page_count,
+                "duplicate": False,
+                "matched": True,
+            }
+
     # Normal : texte extrait, sections classifiées
     title = filename.rsplit(".", 1)[0]
     if ext == "pdf":
@@ -195,6 +231,7 @@ async def _upload_document(request: Request, db: AsyncSession, user: User, proje
         "methods_text": art.methods_text,
         "page_count": page_count,
         "duplicate": False,
+        "matched": False,
     }
 
 

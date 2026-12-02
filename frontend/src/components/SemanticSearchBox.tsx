@@ -59,6 +59,20 @@ export function SemanticSearchBox({ projectId, isLead }: Props) {
       data-testid="semantic-box"
       className="flex flex-col gap-2 rounded-lg bg-surface shadow-sm p-3"
     >
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-medium uppercase tracking-wide text-muted">{t("boxTitle")}</p>
+        {/* Tooltip (spec 2026-12-02): semantic search ≠ RAG — here the engine only
+            ranks passages by meaning; the chat corpus has a model answer from them. */}
+        <span
+          tabIndex={0}
+          role="note"
+          aria-label={t("howItWorks")}
+          title={t("howItWorks")}
+          className="cursor-help text-xs text-muted"
+        >
+          ⓘ
+        </span>
+      </div>
       <form
         className="flex gap-2"
         onSubmit={(e) => {

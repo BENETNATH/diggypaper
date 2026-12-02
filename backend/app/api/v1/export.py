@@ -565,6 +565,14 @@ async def _prisma_origin(db, project, scope) -> dict | None:
     }
 
 
+async def _prisma_triage(scope) -> dict | None:
+    """Exclusion criteria of the main search only (A4): a derived search is
+    unchanged and a blind search never carries a triage behaviour (anti-oracle)."""
+    if not scope.is_default or scope.kind == "blind":
+        return None
+    return prisma.triage_spec(scope.fields, scope.text_sections)
+
+
 PRISMA_LANGS = "^(fr|en|de|es)$"
 
 
@@ -577,7 +585,12 @@ async def get_prisma(
     scope = await get_search(db, project, search)
     articles, preds, annos, import_jobs, _ = await _load(db, project, search=scope, user=user)
     return prisma.prisma_counts(
-        articles, preds, annos, import_jobs, await _prisma_origin(db, project, scope)
+        articles,
+        preds,
+        annos,
+        import_jobs,
+        await _prisma_origin(db, project, scope),
+        triage=await _prisma_triage(scope),
     )
 
 
@@ -594,7 +607,12 @@ async def get_prisma_svg(
     scope = await get_search(db, project, search)
     articles, preds, annos, import_jobs, _ = await _load(db, project, search=scope, user=user)
     counts = prisma.prisma_counts(
-        articles, preds, annos, import_jobs, await _prisma_origin(db, project, scope)
+        articles,
+        preds,
+        annos,
+        import_jobs,
+        await _prisma_origin(db, project, scope),
+        triage=await _prisma_triage(scope),
     )
     parts = prisma.identified_parts(articles, import_jobs)
     svg = prisma.render_svg(counts, lang or project.default_language or "fr", *parts)
@@ -618,7 +636,12 @@ async def get_prisma_pdf(
     scope = await get_search(db, project, search)
     articles, preds, annos, import_jobs, _ = await _load(db, project, search=scope, user=user)
     counts = prisma.prisma_counts(
-        articles, preds, annos, import_jobs, await _prisma_origin(db, project, scope)
+        articles,
+        preds,
+        annos,
+        import_jobs,
+        await _prisma_origin(db, project, scope),
+        triage=await _prisma_triage(scope),
     )
     parts = prisma.identified_parts(articles, import_jobs)
     pdf = prisma.svg_to_pdf(

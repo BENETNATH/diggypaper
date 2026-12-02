@@ -570,6 +570,57 @@ async def test_t10_articles_by_run(client, session, researcher_user, do_login):
     assert decision_of(r0, arts[0].id) == {"ai": False}
 
 
+async def test_t15_triage_criterion_excludes_from_the_review_queue(
+    client, session, researcher_user, do_login
+):
+    """PRISMA A4/A6: an article whose answer meets the default question's boolean
+    criterion is out of the TO_REVIEW queue (count AND rows) and carries the
+    ``triage_excluded`` badge. The fulltext rule passes: the abstract is read."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project, s1, _, arts = await _frozen(client, session, researcher_user)
+    s = await session.get(Search, uuid.UUID(s1))
+    s.fields = [
+        {
+            "key": "ai",
+            "label": "AI",
+            "type": "boolean",
+            "triage": True,
+            "triage_when": False,
+        }
+    ]
+    s.text_sections = ["abstract"]
+    for a in arts:
+        a.abstract = "some abstract"
+    session.add_all(
+        [
+            ArticlePrediction(
+                article_id=arts[0].id,
+                search_id=s.id,
+                model_used="M1",
+                decision_json={"ai": False},  # criterion met -> excluded
+                status=PredictionStatus.NEEDS_HUMAN_REVIEW,
+            ),
+            ArticlePrediction(
+                article_id=arts[1].id,
+                search_id=s.id,
+                model_used="M1",
+                decision_json={"ai": True},  # criterion not met -> kept
+                status=PredictionStatus.NEEDS_HUMAN_REVIEW,
+            ),
+        ]
+    )
+    await session.commit()
+    base = f"/api/v1/projects/{project.id}/articles"
+    r = await client.get(base, params={"search": s1, "status": "TO_REVIEW"})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["stats"]["TO_REVIEW"] == 1
+    assert [i["id"] for i in data["items"]] == [str(arts[1].id)]
+    r0 = await client.get(base, params={"search": s1})
+    excluded = next(i for i in r0.json()["items"] if i["id"] == str(arts[0].id))
+    assert excluded["triage_excluded"] == {"key": "ai", "label": "AI", "when": False}
+
+
 # --- T11-T13: no auto-creation, 404 without search, lock scope ---
 
 

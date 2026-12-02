@@ -1,6 +1,32 @@
 # Backlog
 
-Mise à jour : 2026-12-01. Commits cités : `git log --oneline`.
+Mise à jour : 2026-12-02. Commits cités : `git log --oneline`.
+
+## Ajouté le 2026-12-02
+
+- **PRISMA 2020 strict + critères d'exclusion** (spec `2026-12-01-prisma-criteres-exclusion`) :
+  critères déclarés par champ (`triage`/`triage_when`, boolean/choice, un seul
+  choix par critère — MD-2) ; compteurs et raisons d'exclusion dans le rapport
+  et le SVG, **recherche principale uniquement** (anti-oracle sur les recherches
+  blind/dérivées) ; la file de relecture saute les articles exclus ; badge
+  d'exclusion sur la ligne de résultat. Le périmètre texte reste le choix
+  `text_sections` (pas d'exclusion d'emblée des abstracts).
+- **Questions conditionnelles (skip logic)** (spec `2026-12-01-questions-conditionnelles`) :
+  `condition: {field, op, value}` — boolean `eq`, choice `in` (une ou plusieurs
+  options), multichoice `contains_any`/`contains_none`, integer `lt`/`eq`/`gt` ;
+  le champ référencé doit précéder (évaluation transitive) ; `primary` interdit
+  sur un champ conditionnel ; tolérance : une valeur rendue hors condition est
+  conservée ; le prompt du modèle et le formulaire de relecture omettent les
+  champs inactifs. Fix d'audit (même jour) : l'enregistrement de la relecture
+  tolérait mal un champ inactif absent du payload (500 KeyError) — seuls les
+  champs répondus sont stockés (test API).
+- **Rattachement PDF auto** : un upload dont le titre correspond à un article
+  existant sans fulltext (couverture ≥ 0,8) est rattaché comme fulltext de cet
+  article au lieu de créer un nouvel article.
+- **Garde de suppression projet** : refusée (409) tant qu'une analyse tourne
+  (job PENDING/RUNNING) ; message dédié (4 langues).
+- **Suppression d'une question depuis les pastilles** (lead, non par défaut) ;
+  refonte de la page d'import ; vocabulaire/UX 2026-12-02 (i18n 4 locales).
 
 ## Corrigé le 2026-12-01
 
@@ -87,7 +113,12 @@ Mise à jour : 2026-12-01. Commits cités : `git log --oneline`.
   (projet orphelin) devient « sans auteur » pour ne plus collisionner avec le droit
   de créer des projets.
 
-## État (2026-12-01)
+## État (2026-12-02)
+
+- **PRISMA + skip logic : livrés le 2026-12-02** (voir « Ajouté » ci-dessus) —
+  specs `2026-12-01-prisma-criteres-exclusion` + `2026-12-01-questions-conditionnelles`,
+  implémentés en une passe, audit sécurité (1 bug 🔴 corrigé + test), E2E
+  staging vert.
 
 - **Multi-sources : phases 1–4 terminées** (PubMed, Europe PMC, OpenAlex, HAL ;
   sélecteur de source en UI, dédoublonnage DOI inter-sources, exports conformes).
@@ -112,46 +143,10 @@ Mise à jour : 2026-12-01. Commits cités : `git log --oneline`.
 
 ## Évolutions prévues
 
-1. **PRISMA 2020 strict + critères d'exclusion** (spec + plan prêts le
-   2026-12-01, `specs/2026-12-01-prisma-criteres-exclusion{,-plan}.md`, à
-   implémenter — **en une passe avec le point 2**, plan unifié
-   `specs/2026-12-01-prisma-skip-logic-plan.md`) : PRISMA 2020 standard mais adapté à la réalité de l'outil —
-   l'analyse porte sur l'ensemble des documents du lot, **y compris les
-   abstracts** (la décision d'inclure/exclure reste à l'utilisateur, fondée sur
-   le périmètre `text_sections` déjà choisi à la création de la recherche — pas
-   d'exclusion automatique d'emblée). Critères d'exclusion définissables par
-   recherche, soit à la création des questions soit a posteriori sur les
-   réponses ; le champ « Critère de classement » ne doit s'afficher qu'en mode
-   benchmark (demande user). MD-2 : un seul choix par critère en v1. Maquettes
-   PRISMA validées (variant A n=0, variant B n=70). C'est aussi le
-   « rapport piloté par certaines réponses, trop hardcodé » (demande
-   user 2026-12-01, « FIGMA » = PRISMA) : les compteurs du diagramme
-   deviennent le reflet des décisions déclarées (périmètre texte, critères
-   d'exclusion, réponses).
-2. **Questions conditionnelles (skip logic)** — analyse de faisabilité
-   validée le 2026-11-20, **aucune migration de données** (les champs sont du
-   JSONB dans `Search.fields`). Un champ porte `condition: {field, op,
-   value}` (boolean `eq`, choice `in` une ou plusieurs options, integer
-   `<`/`=`/`>` — étendu 2026-12-01) ; le champ référencé doit être défini
-   avant (évaluation transitive dans l'ordre des champs, pas de cycle).
-   Décisions arbitrées :
-   (1) v1 = une condition sur un seul champ antérieur, source
-   boolean/choice/integer (2026-12-01 : multi-options choice = disjonction,
-   comparaisons integer) ;
-   (2) `primary` (critère d'auto-accept) interdit sur un champ conditionnel ;
-   (3) tolérance modèle : une valeur rendue alors que la condition n'est pas
-   remplie est conservée ; (4) filtre « non posée » dans les résultats → v2.
-   Touchpoints : `check_fields` / `build_system_prompt` / `validate_decision`
-   (`backend/app/schema.py`), benchmarks comptant le champ conditionnel que si
-   la condition est remplie, `QuestionEditor` (sélecteur de condition),
-   relecture masquant le champ quand la condition n'est pas remplie, i18n
-   4 langues. Le tableau de résultats rend déjà « — » pour une valeur absente
-   (`ResultsTable.tsx`). Séquençage : la dépendance (réorganisation
-   corpus/analyses) est terminée — spec + plan prêts le 2026-12-01
-   (`specs/2026-12-01-questions-conditionnelles{,-plan}.md`, maquette
-   `specs/mockups/2026-12-01-questions-conditionnelles/`) : maquette à
-   valider, puis implémenter **en une passe avec le lot PRISMA** (plan
-   unifié `specs/2026-12-01-prisma-skip-logic-plan.md`).
+1. **Filtre « non posée » dans les résultats** (v2 des questions
+   conditionnelles) : filtrer les articles dont le champ conditionnel n'a pas
+   été posé (condition non remplie) — décision 2026-12-01, reporté après la
+   v1 livrée le 2026-12-02.
 
 ## Contexte publication
 
