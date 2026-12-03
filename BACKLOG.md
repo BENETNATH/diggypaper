@@ -1,6 +1,33 @@
 # Backlog
 
-Mise à jour : 2026-12-02. Commits cités : `git log --oneline`.
+Mise à jour : 2026-12-03. Commits cités : `git log --oneline`.
+
+## Ajouté le 2026-12-03
+
+- **Import groupé des fichiers connecteur** (spec `2026-12-03-batch-connector-upload`,
+  `bebaad6`) : sélection multiple sur la page Import (« Fichiers de sources ») —
+  un transfert multipart (champ `files`), un seul job, import séquentiel
+  « fichier k/N » dans la bannière de jobs ; un lot contenant des fichiers
+  invalides est refusé en bloc (422 listant chaque fichier + motif) avant tout
+  import ; plafonds 50 fichiers / 512 Mo par fichier / 2 Go par lot ; rate-limit
+  partagé avec l'endpoint mono-fichier (1 lot = 1 appel) ; l'endpoint
+  mono-fichier reste disponible à l'API. nginx : location dédiée à 2100 m
+  (le corps du lot passait sous la limite 650 m de `/api/v1/`).
+- **Portabilité des analyses** (spec `2026-12-03-search-portability`, `bebaad6`) :
+  dupliquer une analyse standard dans un autre projet du lead (menu ⋯ de la
+  carte — question, champs et sections ; le lot = tout le corpus cible, la
+  copie est indépendante ; les analyses blind/tuning sont refusées 422) ;
+  export du questionnaire en `.json` v1 (téléchargement côté client) et
+  réimport dans le formulaire de création (pré-rempli, sans auto-création) ;
+  vocabulaire : « Question – … » à la place de « Corpus de questions – … ».
+
+## Corrigé le 2026-12-03
+
+- **Champs CSV NTS > 64 Ko refusés à l'import** (`bebaad6`) : les fichiers NTS
+  portent des champs `procedure` de ~245 Ko, refusés par la limite de champ
+  csv par défaut (131 072 octets) — `_csv.Error: field larger than field
+  limit`. `csv.field_size_limit(sys.maxsize)` posé dans `iter_records`
+  (connecteur ALURES) ; test de régression (champ 245 Ko importé).
 
 ## Ajouté le 2026-12-02
 
