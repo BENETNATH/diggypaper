@@ -6,7 +6,7 @@ import re
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import (
@@ -23,6 +23,7 @@ from app.db.models import (
     ProjectMemberRole,
     PromptTemplate,
     Search,
+    SearchArticle,
 )
 from app.tasks.inference import _run_inference
 
@@ -910,3 +911,194 @@ async def test_search_summary_last_benchmark(client, session, corpus):
     assert entry["last_benchmark"]["created_at"] is not None
     other = next(i for i in items if i["id"] == str(orphan.id))
     assert other["last_benchmark"] is None
+
+
+# --- Portabilité des analyses : duplication vers un autre projet (spec 2026-12-03) ---
+
+
+async def _dup_env(session, researcher_user, do_login):
+    """Source project (researcher LEAD) carrying a standard search, + a target project
+    (researcher LEAD) with its own corpus. Returns (source, source_search, target)."""
+    from app.searches import definition_hash
+
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    src = Project(
+        title="Source",
+        created_by=researcher_user.id,
+        question="SABV audit ?",
+        fields=FIELDS,
+        text_sections=["abstract"],
+        read_windows=3,
+    )
+    tgt = Project(title="Target", created_by=researcher_user.id)
+    session.add_all([src, tgt])
+    await session.commit()
+    session.add_all(
+        [
+            ProjectMember(
+                project_id=src.id,
+                user_id=researcher_user.id,
+                role_in_project=ProjectMemberRole.LEAD,
+            ),
+            ProjectMember(
+                project_id=tgt.id,
+                user_id=researcher_user.id,
+                role_in_project=ProjectMemberRole.LEAD,
+            ),
+        ]
+    )
+    for i in range(1, 4):  # source corpus
+        session.add(Article(project_id=src.id, pmid=f"s{i}", title=f"S{i}"))
+    for i in range(1, 6):  # target corpus
+        session.add(Article(project_id=tgt.id, pmid=f"t{i}", title=f"T{i}"))
+    await session.commit()
+    s = Search(
+        project_id=src.id,
+        name="SABV audit",
+        question="SABV audit ?",
+        fields=FIELDS,
+        text_sections=["abstract"],
+        read_windows=3,
+        lot_all=True,
+    )
+    s.definition_hash = definition_hash(s.question, s.fields)
+    session.add(s)
+    await session.flush()
+    return src, s, tgt
+
+
+async def test_duplicate_copies_the_definition_into_the_target(
+    client, session, do_login, researcher_user
+):
+    """R2: the copy reuses create_search — same question/fields/sections/read_windows,
+    kind standard, no parent, no schedule, caller as author, hash recalculated,
+    snapshot = the whole target corpus; the original is untouched."""
+    src, s, tgt = await _dup_env(session, researcher_user, do_login)
+    r = await client.post(
+        f"/api/v1/projects/{src.id}/searches/{s.id}/duplicate",
+        json={"target_project_id": str(tgt.id)},
+    )
+    assert r.status_code == 201, r.text
+    d = r.json()
+    assert (d["name"], d["question"]) == ("SABV audit", "SABV audit ?")
+    assert d["fields"] == FIELDS and d["text_sections"] == ["abstract"]
+    assert d["read_windows"] == 3 and d["kind"] == "standard"
+    assert d["parent"] is None and d["created_by"] == "researcher@lab.fr"
+    assert d["lot_size"] == 5  # whole target corpus, frozen as a snapshot
+    row = (await session.execute(select(Search).where(Search.project_id == tgt.id))).scalars().one()
+    assert row.parent_id is None and row.schedule is None and row.schedule_state is None
+    from app.searches import definition_hash
+
+    assert row.definition_hash == definition_hash("SABV audit ?", FIELDS)
+    n = (
+        await session.execute(
+            select(func.count()).select_from(SearchArticle).where(SearchArticle.search_id == row.id)
+        )
+    ).scalar_one()
+    assert n == 5
+    # the original is a standard, whole-corpus search still of the source project
+    orig = await session.get(Search, s.id)
+    assert orig.project_id == src.id and orig.lot_all is True and orig.kind == "standard"
+
+
+async def test_duplicate_refuses_tuning_and_blind(client, session, do_login, researcher_user):
+    """R1: only standard searches are duplicable."""
+    src, _s, tgt = await _dup_env(session, researcher_user, do_login)
+    for kind in ("blind", "tuning"):
+        ks = Search(
+            project_id=src.id,
+            name=f"k-{kind}",
+            question="Q",
+            fields=FIELDS,
+            kind=kind,
+            lot_all=True,
+        )
+        session.add(ks)
+        await session.flush()
+        r = await client.post(
+            f"/api/v1/projects/{src.id}/searches/{ks.id}/duplicate",
+            json={"target_project_id": str(tgt.id)},
+        )
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"] == "only standard searches can be duplicated"
+        await session.delete(ks)
+        await session.commit()
+
+
+async def test_duplicate_an_empty_target_is_refused(client, session, do_login, researcher_user):
+    """R3: same empty-lot guard as create_search (422 selection is empty)."""
+    src, s, _tgt = await _dup_env(session, researcher_user, do_login)
+    empty = Project(title="Empty", created_by=researcher_user.id)
+    session.add(empty)
+    await session.commit()
+    session.add(
+        ProjectMember(
+            project_id=empty.id, user_id=researcher_user.id, role_in_project=ProjectMemberRole.LEAD
+        )
+    )
+    await session.commit()
+    r = await client.post(
+        f"/api/v1/projects/{src.id}/searches/{s.id}/duplicate",
+        json={"target_project_id": str(empty.id)},
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == "selection is empty"
+
+
+async def test_duplicate_permissions(client, session, do_login, researcher_user):
+    """R4: caller must be a source member + target lead (same guards as create_search).
+    Note: the shared member guard returns 403 (not the spec's 404) for an existing
+    project the caller is not a member of — reported, not forced."""
+    from app.db.models import UserRole
+    from tests.conftest import _make_user
+
+    src, s, tgt = await _dup_env(session, researcher_user, do_login)
+    base = f"/api/v1/projects/{src.id}/searches/{s.id}/duplicate"
+
+    async def member(email, projects, role=ProjectMemberRole.ANNOTATOR):
+        u = await _make_user(session, email, UserRole.RESEARCHER, "member-pass-123", True)
+        for p in projects:
+            session.add(ProjectMember(project_id=p.id, user_id=u.id, role_in_project=role))
+        await session.commit()
+        return u
+
+    # a member of BOTH projects who is NOT the target's lead → 403
+    await member("both@lab.fr", [src, tgt])
+    await do_login("both@lab.fr", "member-pass-123", consent=True)
+    assert (await client.post(base, json={"target_project_id": str(tgt.id)})).status_code == 403
+    # a source member who is NOT a member of the target → 403 (guard)
+    await member("out@lab.fr", [src])
+    await do_login("out@lab.fr", "member-pass-123", consent=True)
+    assert (await client.post(base, json={"target_project_id": str(tgt.id)})).status_code == 403
+    # a target member who is NOT a member of the source → 403 (guard)
+    await member("so@lab.fr", [tgt])
+    await do_login("so@lab.fr", "member-pass-123", consent=True)
+    assert (await client.post(base, json={"target_project_id": str(tgt.id)})).status_code == 403
+
+
+async def test_duplicate_name_override_is_stripped(client, session, do_login, researcher_user):
+    """R5: the override name is stripped; an empty override keeps the source name."""
+    src, s, tgt = await _dup_env(session, researcher_user, do_login)
+    base = f"/api/v1/projects/{src.id}/searches/{s.id}/duplicate"
+    r = await client.post(base, json={"target_project_id": str(tgt.id), "name": "  My Copy  "})
+    assert r.status_code == 201, r.text
+    assert r.json()["name"] == "My Copy"
+    r2 = await client.post(base, json={"target_project_id": str(tgt.id), "name": "   "})
+    assert r2.status_code == 201, r2.text
+    assert r2.json()["name"] == "SABV audit"  # empty → the source name
+
+
+async def test_read_windows_is_exposed_in_the_search_payload(
+    client, session, do_login, researcher_user
+):
+    """§2/R7: read_windows is on the payload, in the list and the detail."""
+    src, s, _tgt = await _dup_env(session, researcher_user, do_login)
+    entry = next(
+        i
+        for i in (await client.get(f"/api/v1/projects/{src.id}/searches")).json()["items"]
+        if i["id"] == str(s.id)
+    )
+    assert entry["read_windows"] == 3
+    assert (await client.get(f"/api/v1/projects/{src.id}/searches/{s.id}")).json()[
+        "read_windows"
+    ] == 3

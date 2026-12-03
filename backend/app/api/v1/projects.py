@@ -1299,7 +1299,13 @@ async def active_project_jobs(project_id: uuid.UUID, db: DbDep, user: UserDep) -
                 "status": j.status,
                 "detail": j.query,
                 "search_id": None,
-                "progress": {"done": r.get("done", 0), "total": r.get("total", 0)},
+                # spec 2026-12-03-batch R5: the batch job rides its current-file
+                # position (file_index/file_count/file_name) along with done/total.
+                "progress": {
+                    "done": r.get("done", 0),
+                    "total": r.get("total", 0),
+                    **{k: r[k] for k in ("file_index", "file_count", "file_name") if k in r},
+                },
                 "models": None,
                 "started_at": j.created_at.isoformat() if j.created_at else None,
             }

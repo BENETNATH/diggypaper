@@ -17,10 +17,18 @@ export interface ConnectorManifest {
   help?: string;
 }
 
+/** Readable size of the selection footer (no i18n units: plain To/Mo). */
+function humanSize(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} Go` : `${mb.toFixed(1)} Mo`;
+}
+
 /**
- * File-source imports (one dropzone per connector registered on the backend):
- * the file is streamed to POST /projects/{id}/import-connector/{code} and the
- * import runs in the background (progress in the jobs banner of the page).
+ * File-source imports (one card per connector registered on the backend):
+ * multiple files are sent in ONE multipart POST
+ * /projects/{id}/import-connector/{code}/batch (field ``files``) and imported
+ * in list order by a single job (spec 2026-12-03-batch-connector-upload).
+ * Progress of the import in the jobs banner of the page.
  */
 export function ConnectorUpload({
   projectId,
@@ -36,7 +44,7 @@ export function ConnectorUpload({
   const toError = useApiError();
   const [connectors, setConnectors] = useState<ConnectorManifest[] | null>(null);
   const [code, setCode] = useState<string>("");
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   // null = indeterminate (body fully sent, waiting for the server 202);
   // 0..99 = percentage of the body actually sent over the wire.
@@ -68,56 +76,82 @@ export function ConnectorUpload({
 
   const current = connectors.find((c) => c.code === code) ?? connectors[0];
 
-  function pick(f: File | undefined) {
-    setError(null);
-    if (!f) return;
-    const ok = (current.extensions || []).some(
-      (ext) => f.name.toLowerCase().endsWith(ext)
-    );
-    if (!ok) {
-      setFile(null);
-      setError(t("srcsWrongType", { name: f.name }));
-      return;
+  /** Multiple selection: the valid files (extension checked per file) are
+   * APPENDED to the list, never replaced; the invalid ones are refused by
+   * name in the banner, the valid ones stay (mockup note A). */
+  function pick(list: FileList | null) {
+    if (!list || list.length === 0) return;
+    const accepted: File[] = [];
+    const refused: string[] = [];
+    for (const f of Array.from(list)) {
+      const ok = (current.extensions || []).some((ext) =>
+        f.name.toLowerCase().endsWith(ext)
+      );
+      if (ok) accepted.push(f);
+      else refused.push(f.name);
     }
-    setFile(f);
+    setError(refused.length ? t("srcsWrongTypes", { names: refused.join(", ") }) : null);
+    if (!accepted.length) return;
+    setFiles((prev) => {
+      // Re-picking an already-listed file does not duplicate it.
+      const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
+      return [...prev, ...accepted.filter((f) => !seen.has(`${f.name}:${f.size}`))];
+    });
+    if (inputRef.current) inputRef.current.value = "";
+  }
+
+  function removeAt(i: number) {
+    setFiles((prev) => prev.filter((_, j) => j !== i));
   }
 
   /**
    * XHR (not fetch): only XMLHttpRequest reports the upload progress
-   * (``upload.onprogress``) — the feedback of a big CSV in transit.
+   * (``upload.onprogress``). ONE multipart body, N parts under ``files``:
+   * one transfer bar over the combined size (mockup note A).
    */
   function upload() {
-    if (!file || !current) return;
+    if (files.length === 0 || !current) return;
     setBusy(true);
     setError(null);
     setProgress(0);
     const xhr = new XMLHttpRequest();
     xhr.open(
       "POST",
-      `/api/v1/projects/${projectId}/import-connector/${current.code}`
+      `/api/v1/projects/${projectId}/import-connector/${current.code}/batch`
     );
-    xhr.setRequestHeader("Content-Type", "application/octet-stream");
     const finish = () => {
       setBusy(false);
       setProgress(null);
     };
+    const combined = files.reduce((s, f) => s + f.size, 0);
     xhr.upload.onprogress = (e) => {
-      const total = e.total > 0 ? e.total : file.size;
+      const total = e.total > 0 ? e.total : combined;
       setProgress(total ? Math.min(99, Math.round((e.loaded / total) * 100)) : null);
     };
-    // Body fully sent: the server still has to write it to disk and validate
-    // the header before the 202 — the bar goes indeterminate.
+    // Body fully sent: the server still has to write the parts to disk and
+    // validate the headers before the 202 — the bar goes indeterminate.
     xhr.upload.onload = () => setProgress(null);
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        setFile(null);
-        if (inputRef.current) inputRef.current.value = "";
+        setFiles([]);
         finish();
         onStarted();
       } else {
         let msg = `HTTP ${xhr.status}`;
         try {
-          msg = errorDetail(JSON.parse(xhr.responseText)) ?? msg;
+          const body = JSON.parse(xhr.responseText);
+          const errs = (body as { errors?: unknown } | null)?.errors;
+          if (Array.isArray(errs) && errs.length > 0) {
+            // Batch 422 (R2): every refused file, with its reason.
+            msg =
+              t("srcsRefused", { count: errs.length }) +
+              "\n" +
+              (errs as { name: string; detail: string }[])
+                .map((e) => `• ${e.name} — ${e.detail}`)
+                .join("\n");
+          } else {
+            msg = errorDetail(body) ?? msg;
+          }
         } catch {
           // non-JSON body: keep the status message
         }
@@ -129,7 +163,9 @@ export function ConnectorUpload({
       finish();
       setError(toError(new Error("Failed to fetch")));
     };
-    xhr.send(file);
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f));
+    xhr.send(fd);
   }
 
   return (
@@ -147,7 +183,7 @@ export function ConnectorUpload({
                 value={current.code}
                 onChange={(e) => {
                   setCode(e.target.value);
-                  setFile(null);
+                  setFiles([]);
                 }}
                 className="rounded-md border border-border bg-surface px-2 py-1"
                 aria-label={t("srcsSource")}
@@ -161,20 +197,53 @@ export function ConnectorUpload({
             </label>
           )}
           <div className="text-sm text-muted">{current.description}</div>
-          <div className="flex flex-wrap items-center gap-3">
-            <input
-              ref={inputRef}
-              type="file"
-              accept={current.accept || undefined}
-              onChange={(e) => pick(e.target.files?.[0])}
-              className="text-sm"
-              aria-label={t("srcsPick")}
-              disabled={busy}
-            />
-            <Button onClick={upload} disabled={!file || busy}>
-              {busy ? t("srcsUploading") : t("srcsRun")}
-            </Button>
-          </div>
+          <input
+            ref={inputRef}
+            type="file"
+            multiple
+            accept={current.accept || undefined}
+            onChange={(e) => pick(e.target.files)}
+            className="text-sm"
+            aria-label={t("srcsPick")}
+            disabled={busy}
+          />
+          {files.length > 0 && (
+            <>
+              <ul
+                className="max-h-48 overflow-y-auto rounded-lg border border-border bg-surface text-sm"
+                aria-label={t("srcsCount", { count: files.length })}
+              >
+                {files.map((f, i) => (
+                  <li
+                    key={`${f.name}:${i}`}
+                    className="flex items-center gap-2 border-b border-border/40 px-2.5 py-1.5 last:border-b-0"
+                  >
+                    <span className="min-w-0 flex-1 truncate" title={f.name}>
+                      {f.name}
+                    </span>
+                    <span className="shrink-0 text-xs text-muted">
+                      {humanSize(f.size)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeAt(i)}
+                      className="shrink-0 rounded px-1.5 text-muted hover:text-danger"
+                      aria-label={t("srcsRemove", { name: f.name })}
+                    >
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs text-muted">
+                {t("srcsCount", { count: files.length })} ·{" "}
+                {humanSize(files.reduce((s, f) => s + f.size, 0))}
+              </p>
+            </>
+          )}
+          <Button onClick={upload} disabled={files.length === 0 || busy}>
+            {busy ? t("srcsUploading") : t("srcsRun", { count: files.length })}
+          </Button>
           {busy && (
             <ProgressBar
               value={progress}

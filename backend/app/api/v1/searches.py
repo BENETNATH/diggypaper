@@ -270,6 +270,7 @@ def _payload(s: Search, stats: dict, parent: Search | None, author: User | None)
         # fallback to DEFAULT_FIELDS, which would show a legacy hardcoded question).
         "fields": s.fields or [],
         "text_sections": s.text_sections,
+        "read_windows": s.read_windows,
         "parent": {"id": str(parent.id), "name": parent.name} if parent else None,
         "parent_spec": s.parent_spec,
         "schedule_state": s.schedule_state,
@@ -425,6 +426,39 @@ async def create_search(
         await start_ready(db, project)  # the origin may have already finished
     await db.refresh(s)
     return await _full_payload(db, s)
+
+
+class DuplicateIn(BaseModel):
+    target_project_id: uuid.UUID
+    name: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/{project_id}/searches/{search_id}/duplicate", status_code=201)
+async def duplicate_search(
+    project_id: uuid.UUID,
+    search_id: uuid.UUID,
+    payload: DuplicateIn,
+    db: DbDep,
+    user: UserDep,
+) -> dict:
+    """Duplicate a standard search into another project (spec R1–R5). The copy is a
+    fresh ``create_search`` on the target project: same guards, empty-lot 422,
+    recalculated definition_hash, whole-corpus snapshot — no logic duplicated. Only
+    the question and its items move (no runs, no references, no schedule)."""
+    src_project = await _require_project_member(db, project_id, user)
+    s = await get_search(db, src_project, search_id)
+    if s.kind != "standard":
+        raise HTTPException(status_code=422, detail="only standard searches can be duplicated")
+    name = (payload.name or "").strip() or s.name  # R5: strip, empty → the source name
+    target = SearchCreate(
+        name=name,
+        question=s.question,
+        fields=s.fields,
+        text_sections=s.text_sections,
+        read_windows=s.read_windows,
+        kind="standard",
+    )
+    return await create_search(payload.target_project_id, target, db, user)
 
 
 @router.get("/{project_id}/searches/{search_id}")

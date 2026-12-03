@@ -10,6 +10,9 @@ dependencies = [
     "asyncpg>=0.29",
     "pydantic>=2.0",
     "fastapi>=0.110",
+    # multipart parsing (upload-connector batch, spec 2026-12-03-batch) :
+    # FastAPI l'exige pour toute route File(...)/UploadFile.
+    "python-multipart>=0.0.9",
     "uvicorn[standard]>=0.29",
     "pydantic-settings>=2.0",
     "pyjwt>=2.8",

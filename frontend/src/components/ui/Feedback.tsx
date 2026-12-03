@@ -36,9 +36,10 @@ export function ErrorBanner({
       className="flex items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger/10 p-3 text-sm text-danger"
       role="alert"
     >
-      <span className="flex items-center gap-2">
+      <span className="flex items-start gap-2">
         <span aria-hidden>⚠</span>
-        {message}
+        {/* pre-line: messages can list lines (e.g. the batch 422 refused files) */}
+        <span className="min-w-0 whitespace-pre-line break-words">{message}</span>
       </span>
       {onRetry && (
         <button

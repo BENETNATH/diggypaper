@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import csv
 import re
+import sys
 from collections.abc import Iterator
 
 from app.fulltext import text_to_sections
@@ -186,6 +187,11 @@ def article_record(row: dict) -> dict:
 def iter_records(path: str) -> Iterator[dict]:
     """Streams the ALURES CSV; raises ``ConnectorError`` on a non-conforming file."""
     from app.connectors import ConnectorError
+
+    # NTS free-text fields routinely exceed the csv module's 131 072-char default
+    # limit (a "Procedures" column over ~128 KiB is common in big extracts);
+    # raise it before reading or DictReader aborts with a field-limit error.
+    csv.field_size_limit(sys.maxsize)
 
     with open(path, newline="", encoding="utf-8", errors="replace") as f:
         reader = csv.DictReader(f)

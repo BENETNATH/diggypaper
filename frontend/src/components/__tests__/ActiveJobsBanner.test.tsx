@@ -2,9 +2,11 @@ import { render, screen, waitFor } from "@testing-library/react";
 import * as api from "@/lib/api";
 import { ActiveJobsBanner } from "@/components/ActiveJobsBanner";
 
-// i18n keys returned as-is: the tests do not depend on the message files.
+// i18n keys returned as-is (params appended): the tests do not depend on the
+// message files.
 jest.mock("next-intl", () => {
-  const t = (key: string) => key;
+  const t = (key: string, params?: Record<string, unknown>) =>
+    params ? `${key}:${Object.values(params).join(":")}` : key;
   return { useLocale: () => "fr", useTranslations: () => t };
 });
 jest.mock("@/lib/api", () => ({
@@ -113,5 +115,41 @@ describe("ActiveJobsBanner (§1)", () => {
       "/projects/p1/import",
       "/projects/p1/inference?search=s1",
     ]);
+  });
+
+  it("spec 2026-12-03-batch R5: a connector batch job shows « fichier k/N · name » above the bar", async () => {
+    getActiveProjectJobs.mockResolvedValue({
+      jobs: [
+        {
+          kind: "import",
+          id: "j1",
+          status: "RUNNING",
+          detail: "batch: 15 fichiers",
+          // the per-file bar (done/total) plus the current file's position
+          progress: {
+            done: 2314,
+            total: 5000,
+            file_index: 3,
+            file_count: 15,
+            file_name: "NTS-03_part3.csv",
+          },
+          models: null,
+          search_id: null,
+          started_at: null,
+        },
+      ],
+    });
+    render(<ActiveJobsBanner projectId="p1" />);
+
+    expect(await screen.findByTestId("active-jobs")).toBeInTheDocument();
+    // subtitle (mocked i18n returns the key + its params)
+    expect(
+      screen.getByText("fileOf:3:15:NTS-03_part3.csv")
+    ).toBeInTheDocument();
+    // the existing per-file bar is untouched
+    const bar = screen.getByRole("progressbar");
+    expect(bar).toHaveAttribute("aria-valuenow", "2314");
+    expect(bar).toHaveAttribute("aria-valuemax", "5000");
+    expect(screen.getByText("2314/5000")).toBeInTheDocument();
   });
 });

@@ -54,6 +54,21 @@ function ActiveJobsList({ jobs, projectId }: { jobs: ActiveProjectJob[]; project
                 {j.detail}
               </code>
             )}
+            {/* spec 2026-12-03-batch R5: connector batch job — the current file's
+            position on its own line above the per-file bar (no banner rework:
+            the row already flex-wraps). */}
+            {j.progress && typeof j.progress.file_index === "number" && (
+              <span
+                className="basis-full min-w-0 truncate text-xs text-muted"
+                title={j.progress.file_name}
+              >
+                {t("fileOf", {
+                  index: j.progress.file_index,
+                  count: j.progress.file_count ?? "?",
+                  name: j.progress.file_name ?? "",
+                })}
+              </span>
+            )}
             {/* spec clarte-1 R4: mini progress bar done/total per row */}
             {j.progress && j.progress.total > 0 && (
               <span className="flex items-center gap-1.5">

@@ -11,17 +11,20 @@ import {
   cancelInference,
   createSearch,
   deleteSearchJob,
+  duplicateSearch,
   getInference,
   getOverview,
   getProject,
   listGold,
   listModels,
+  listProjects,
   listSearchJobs,
   rerunSearch,
   triggerInference,
   updateProject,
   InferenceJob,
   ModelInfo,
+  Project,
   SchemaField,
   SearchCreate,
   Selection,
@@ -36,9 +39,9 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { Checkbox, Field, Input, Select } from "@/components/ui/Field";
 import { Card, Badge, statusColor } from "@/components/ui/Card";
-import { EmptyState, ErrorBanner, Skeleton } from "@/components/ui/Feedback";
+import { EmptyState, ErrorBanner, Skeleton, Toast } from "@/components/ui/Feedback";
 import { JobProgress } from "@/components/JobProgress";
-import { Menu, MenuItem, MenuSeparator } from "@/components/ui/Menu";
+import { Menu, MenuNote, MenuItem, MenuSeparator } from "@/components/ui/Menu";
 import { ChatRagPanel } from "@/components/ChatRagPanel";
 import { smoothScrollIntoView } from "@/lib/motion";
 import { cleanSelection, nextAutoName, runStatusKey, withSearch } from "@/lib/search";
@@ -59,6 +62,15 @@ const cleanFields = (fields: SchemaField[]): SchemaField[] =>
         : undefined,
   }));
 const runActive = (j: InferenceJob): boolean => j.status === "PENDING" || j.status === "RUNNING";
+// Filename slug of a questionnaire export (spec R6: <slug(nom)>.json).
+const fileSlug = (s: string) =>
+  s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60) || "questionnaire";
 
 /** « Relancer ▾ » of one run: overwrite in place (model choice) or open the launch panel. */
 function RerunMenu({
@@ -247,6 +259,9 @@ function AnalyseContent() {
   const [busy, setBusy] = useState<InferenceJob | null>(null); // the project's in-progress job (one per project)
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // Target projects of the ⋯ menu: every project the caller leads (current excluded).
+  const [projects, setProjects] = useState<Project[] | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   // Launch panel (« Nouvelle analyse »): output name / overwrite, gold options, chaining.
   const [launchOpen, setLaunchOpen] = useState(false);
@@ -276,6 +291,7 @@ function AnalyseContent() {
   const [chatRequest, setChatRequest] = useState<{ searchId: string; nonce: number } | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const chatRef = useRef<HTMLDetailsElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null); // hidden input of the questionnaire import
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -368,6 +384,18 @@ function AnalyseContent() {
   useEffect(() => {
     listModels(projectId).then(setModels).catch(() => {});
   }, [projectId]);
+
+  // The ⋯ menu lists the projects the caller leads (target candidates for the duplicate).
+  useEffect(() => {
+    listProjects().then(setProjects).catch(() => setProjects([]));
+  }, []);
+
+  // Auto-dismiss the duplicate success toast.
+  useEffect(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast(null), 4000);
+    return () => clearTimeout(id);
+  }, [toast]);
 
   // The project's in-progress job (the one-per-project guard): read on mount of a corpus,
   // re-read while one is active.
@@ -518,6 +546,78 @@ function AnalyseContent() {
     }
   }
 
+  /** Duplicate the current analysis into another project (spec R8/§1): land on the copy. */
+  async function handleDuplicate(targetProjectId: string) {
+    if (!corpusId || !current) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const created = await duplicateSearch(projectId, corpusId, targetProjectId, current.name);
+      setToast(t("duplicateSuccess"));
+      router.push(`/projects/${targetProjectId}/inference?search=${created.id}`);
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  /** Download the current analysis as a v1 questionnaire .json (spec R6, client-side). */
+  function handleDownload() {
+    if (!current) return;
+    const doc = {
+      version: 1,
+      name: current.name,
+      question: current.question ?? "",
+      fields: current.fields ?? [],
+      text_sections: current.text_sections ?? ["methods"],
+      read_windows: current.read_windows ?? null,
+    };
+    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${fileSlug(current.name)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  /** Import a v1 questionnaire .json into the creation panel (spec R6/R9): prefill, no auto-create. */
+  async function handleImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // reset so re-selecting the same file re-triggers change
+    if (!file) return;
+    try {
+      const text = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(file);
+      });
+      const doc = JSON.parse(text) as {
+        version?: unknown;
+        name?: unknown;
+        question?: unknown;
+        fields?: unknown;
+        text_sections?: unknown;
+      };
+      if (doc.version !== 1) throw new Error("version");
+      if (typeof doc.question !== "string") throw new Error("question");
+      if (!Array.isArray(doc.fields)) throw new Error("fields");
+      if (doc.name != null && typeof doc.name !== "string") throw new Error("name");
+      setCreateQ({
+        question: doc.question,
+        fields: cleanFields(doc.fields as SchemaField[]),
+        sections: Array.isArray(doc.text_sections) ? (doc.text_sections as string[]) : ["methods"],
+      });
+      setCreateName(typeof doc.name === "string" ? doc.name : null);
+    } catch {
+      setError(t("importInvalid"));
+    }
+  }
+
   /** Edit a corpus (spec R3): question + fields + sections → PATCH ?search=<sid>. */
   async function handleSaveCorpus(e: React.SyntheticEvent) {
     e.preventDefault();
@@ -600,9 +700,26 @@ function AnalyseContent() {
   // project's first corpus is born.
   const shownCreateName = createName ?? nextAutoName((searches ?? []).map((s) => s.name));
   const editQ = createQ ?? q;
+  // Duplicate targets of the ⋯ menu (R8): projects the caller leads, current excluded.
+  const dupTargets = (projects ?? []).filter((p) => p.id !== projectId && isProjectLead(p, user));
   const createPanel = isLead && createOpen ? (
     <Card title={t("newCorpusTitle")}>
       <form onSubmit={(e) => void handleCreateCorpus(e)} className="flex flex-col gap-4">
+        {/* Import a questionnaire .json (spec R9): prefill the panel, no auto-create. */}
+        <div>
+          <Button type="button" variant="ghost" size="sm" onClick={() => fileRef.current?.click()}>
+            {t("importQuestionnaire")}
+          </Button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            aria-hidden="true"
+            tabIndex={-1}
+            onChange={(e) => void handleImportFile(e)}
+          />
+        </div>
         <Field label={tLead("nameLabel")} hint={tLead("namePlaceholder")}>
           <Input value={shownCreateName} onChange={(e) => setCreateName(e.target.value)} />
         </Field>
@@ -635,6 +752,7 @@ function AnalyseContent() {
           <h1 className="text-xl font-bold text-foreground">{t("title")}</h1>
           <p className="mt-1 text-sm text-muted">{t("intro")}</p>
         </div>
+        {error && <ErrorBanner message={error} />}
         {articleCount === 0 ? (
           <EmptyState
             title={tp("noCorpus")}
@@ -682,6 +800,7 @@ function AnalyseContent() {
       </div>
 
       {error && <ErrorBanner message={error} />}
+      {toast && <Toast message={toast} onDismiss={() => setToast(null)} />}
 
       {/* The selected corpus: identity + question + edit (spec R3). */}
       <Card
@@ -692,9 +811,42 @@ function AnalyseContent() {
               {current.last_job == null && <Badge color="yellow">{t("badgeDraft")}</Badge>}
             </span>
             {isLead && (
-              <Button variant="ghost" size="sm" onClick={() => setEditOpen(true)}>
-                {t("editQuestion")}
-              </Button>
+              <span className="flex items-center gap-1">
+                <Button variant="ghost" size="sm" aria-label={t("editQuestion")} onClick={() => setEditOpen(true)}>
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
+                  </svg>
+                </Button>
+                <Menu label="⋯" ariaLabel={t("moreActions")}>
+                  {dupTargets.length > 0 && (
+                    <>
+                      <MenuNote>{t("duplicateIn")}</MenuNote>
+                      {dupTargets.map((p) => (
+                        <MenuItem key={p.id} onClick={() => void handleDuplicate(p.id)}>
+                          {p.title}
+                        </MenuItem>
+                      ))}
+                      <MenuSeparator />
+                    </>
+                  )}
+                  <MenuItem onClick={handleDownload}>
+                    <span className="mr-1.5" aria-hidden="true">
+                      ⬇
+                    </span>
+                    {t("downloadJson")}
+                  </MenuItem>
+                </Menu>
+              </span>
             )}
           </span>
         }

@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.connectors import ConnectorError, get_connector, list_connectors
 from app.connectors.alures import iter_records, nts_text, validate_head
 from app.db.models import Article, ImportJob, ImportJobStatus, Project, ProjectStatus, User
-from app.tasks.connector_import import _import_connector
+from app.tasks.connector_import import _import_connector, _import_connector_batch
 
 HEADER = [
     "nts_id",
@@ -156,6 +156,17 @@ def test_iter_records_skips_rows_without_identifier(tmp_path):
     records = list(iter_records(str(path)))
     assert len(records) == 1
     assert records[0]["native_id"] == "NTS-FR-307432"
+
+
+def test_iter_records_tolerates_oversized_field(tmp_path):
+    """A free-text field beyond the csv default limit (131072) still imports."""
+    row = _nts_row()
+    row["procedures"] = "x" * 200_000  # a very long NTS "Procedures" column
+    path = _write_csv(tmp_path / "nts-big.csv", [row])
+    records = list(iter_records(str(path)))
+    assert len(records) == 1
+    assert records[0]["native_id"] == "NTS-FR-307432"
+    assert len(records[0]["methods_text"]) > 200_000
 
 
 def test_iter_records_refuses_bad_header(tmp_path):
@@ -418,3 +429,356 @@ def test_import_connector_runs_on_default_queue():
     from app.tasks.connector_import import import_connector_task
 
     assert getattr(import_connector_task, "queue", None) != "ingest"
+
+
+# ---------------------------------------------------------------- batch task
+
+
+async def test_batch_task_happy_path(session, tmp_path, monkeypatch):
+    """2 files → one COMPLETED job, result_json carries the last file's
+    {file_index, file_count} (R5), all files consumed."""
+    from app.tasks import vectorize
+
+    monkeypatch.setattr(vectorize.vectorize_task, "delay", lambda *a, **kw: None)
+    project = Project(title="NTS")
+    session.add(project)
+    await session.commit()
+    a = _write_csv(tmp_path / "a.csv", [_nts_row(identifier="NTS-FR-200")])
+    c = _write_csv(tmp_path / "c.csv", [_nts_row(identifier="NTS-FR-201")])
+
+    result = await _import_connector_batch(
+        str(project.id),
+        "alures",
+        [str(a), str(c)],
+        job_id=None,
+        session_factory=_factory(session),
+    )
+    assert result["imported"] == 2
+    assert result["duplicates"] == 0
+    assert result["file_index"] == 2
+    assert result["file_count"] == 2
+    articles = (await session.execute(select(Article))).scalars().all()
+    assert [x.native_id for x in articles] == ["NTS-FR-200", "NTS-FR-201"]
+    job = (await session.execute(select(ImportJob))).scalars().one()
+    assert job.status == ImportJobStatus.COMPLETED
+    assert job.source == "alures"
+    assert job.kind == "connector"
+    assert job.query == "batch: 2 fichiers"
+    assert job.result_json["file_index"] == 2
+    assert job.result_json["file_count"] == 2
+    assert not a.exists() and not c.exists()  # consumed, like the single-file path
+    q = select(Project).where(Project.id == project.id).execution_options(populate_existing=True)
+    assert (await session.execute(q)).scalar_one().status == ProjectStatus.FROZEN
+
+
+async def test_batch_task_second_file_fails(session, tmp_path, monkeypatch):
+    """R4: file 2 of 3 is bad → job FAILED with « fichier 2/3 (b.csv) : … »,
+    file 1's articles stay, file 3 is not processed, the files are consumed."""
+    from app.tasks import vectorize
+
+    monkeypatch.setattr(vectorize.vectorize_task, "delay", lambda *a, **kw: None)
+    project = Project(title="NTS", status=ProjectStatus.FROZEN)
+    session.add(project)
+    await session.commit()
+    a = _write_csv(tmp_path / "a.csv", [_nts_row(identifier="NTS-FR-100")])
+    b = tmp_path / "b.csv"
+    b.write_text("col1,col2\n1,2\n", encoding="utf-8")
+    c = _write_csv(tmp_path / "c.csv", [_nts_row(identifier="NTS-FR-102")])
+
+    with pytest.raises(Exception) as ei:
+        await _import_connector_batch(
+            str(project.id),
+            "alures",
+            [str(a), str(b), str(c)],
+            job_id=None,
+            session_factory=_factory(session),
+        )
+    assert "fichier 2/3 (b.csv)" in str(ei.value)
+    job = (await session.execute(select(ImportJob))).scalars().one()
+    assert job.status == ImportJobStatus.FAILED
+    assert "fichier 2/3 (b.csv)" in (job.error or "")
+    assert job.error  # displayable reason
+    articles = (await session.execute(select(Article))).scalars().all()
+    assert [x.native_id for x in articles] == ["NTS-FR-100"]  # file 3 unprocessed
+    assert not a.exists() and not b.exists() and not c.exists()
+    q = select(Project).where(Project.id == project.id).execution_options(populate_existing=True)
+    assert (await session.execute(q)).scalar_one().status == ProjectStatus.FROZEN  # restored
+
+
+async def test_batch_reimport_deduplicates(session, tmp_path, monkeypatch):
+    """R4: rerunning the whole lot is safe — the native identifiers already
+    imported are deduplicated (same property as test_reimport_deduplicates)."""
+    from app.tasks import vectorize
+
+    monkeypatch.setattr(vectorize.vectorize_task, "delay", lambda *a, **kw: None)
+    project = Project(title="NTS")
+    session.add(project)
+    await session.commit()
+    lot1 = [
+        _write_csv(tmp_path / "l1a.csv", [_nts_row(identifier="NTS-FR-300")]),
+        _write_csv(tmp_path / "l1b.csv", [_nts_row(identifier="NTS-FR-301")]),
+    ]
+    first = await _import_connector_batch(
+        str(project.id),
+        "alures",
+        [str(p) for p in lot1],
+        job_id=None,
+        session_factory=_factory(session),
+    )
+    assert first["imported"] == 2
+    lot2 = [
+        _write_csv(tmp_path / "l2a.csv", [_nts_row(identifier="NTS-FR-300")]),
+        _write_csv(tmp_path / "l2b.csv", [_nts_row(identifier="NTS-FR-301")]),
+    ]
+    second = await _import_connector_batch(
+        str(project.id),
+        "alures",
+        [str(p) for p in lot2],
+        job_id=None,
+        session_factory=_factory(session),
+    )
+    assert second["imported"] == 0
+    assert second["duplicates"] == 2
+    articles = (await session.execute(select(Article))).scalars().all()
+    assert len(articles) == 2  # identities (alures, NTS-FR-30x) untouched
+    jobs = (await session.execute(select(ImportJob))).scalars().all()
+    assert all(j.status == ImportJobStatus.COMPLETED for j in jobs)
+
+
+# ---------------------------------------------------------------- batch API
+
+
+async def _lead_project(session, user) -> Project:
+    from app.db.models import ProjectMember, ProjectMemberRole
+
+    project = Project(title="P", created_by=user.id)
+    session.add(project)
+    await session.commit()
+    session.add(
+        ProjectMember(
+            project_id=project.id,
+            user_id=user.id,
+            role_in_project=ProjectMemberRole.LEAD,
+        )
+    )
+    await session.commit()
+    return project
+
+
+def _batch_url(project_id) -> str:
+    return f"/api/v1/projects/{project_id}/import-connector/alures/batch"
+
+
+async def test_import_connector_batch_endpoint(
+    client, session, researcher_user, do_login, tmp_path, monkeypatch
+):
+    """3 files → 202 with {job_id, files, bytes}, ONE job (R3), 3 articles
+    (the eager task ran the lot in order)."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.api.v1.connectors import upload_dir
+
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = await _lead_project(session, researcher_user)
+    factory = async_sessionmaker(session.bind, class_=type(session), expire_on_commit=False)
+    monkeypatch.setattr("app.tasks.connector_import._session_factory_override", factory)
+
+    paths = [
+        _write_csv(tmp_path / f"nts-{i}.csv", [_nts_row(identifier=f"NTS-FR-{i}")])
+        for i in (1, 2, 3)
+    ]
+    resp = await client.post(
+        _batch_url(project.id),
+        files=[("files", (p.name, p.read_bytes(), "text/csv")) for p in paths],
+    )
+    assert resp.status_code == 202, resp.text
+    payload = resp.json()
+    assert payload["connector"] == "alures"
+    assert payload["project_id"] == str(project.id)
+    assert payload["files"] == [p.name for p in paths]
+    assert payload["bytes"] == sum(p.stat().st_size for p in paths)
+    assert payload["job_id"]
+
+    jobs = (await session.execute(select(ImportJob))).scalars().all()
+    assert len(jobs) == 1  # one lot = one job
+    assert jobs[0].kind == "connector"
+    assert jobs[0].source == "alures"
+    assert jobs[0].query == "batch: 3 fichiers"
+    assert jobs[0].status == ImportJobStatus.COMPLETED
+    articles = (await session.execute(select(Article))).scalars().all()
+    assert [x.native_id for x in articles] == ["NTS-FR-1", "NTS-FR-2", "NTS-FR-3"]
+    assert not any(upload_dir().iterdir())  # the worker consumed the uploads
+
+
+async def test_import_connector_batch_empty(
+    client, session, researcher_user, do_login, tmp_path, monkeypatch
+):
+    """R2: 0 file → 422 « empty », no job, nothing written."""
+    from app.api.v1.connectors import upload_dir
+
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = await _lead_project(session, researcher_user)
+    resp = await client.post(_batch_url(project.id), data={})
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == "empty"
+    assert (await session.execute(select(ImportJob))).scalars().all() == []
+    assert not any(upload_dir().iterdir())
+
+
+async def test_import_connector_batch_too_many_files(
+    client, session, researcher_user, do_login, tmp_path, monkeypatch
+):
+    """R2: >50 files → 422 « too_many_files », nothing written."""
+    from app.api.v1.connectors import upload_dir
+
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = await _lead_project(session, researcher_user)
+    files = [
+        ("files", (f"f{i}.csv", b"nts_id,identifier\n1,NTS-FR-1\n", "text/csv")) for i in range(51)
+    ]
+    resp = await client.post(_batch_url(project.id), files=files)
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == "too_many_files"
+    assert (await session.execute(select(ImportJob))).scalars().all() == []
+    assert not any(upload_dir().iterdir())
+
+
+async def test_import_connector_batch_lists_all_invalid_headers(
+    client, session, researcher_user, do_login, tmp_path, monkeypatch
+):
+    """R2: the 422 refusal lists EVERY invalid file (not the first one), no
+    job is created, and every written file is deleted."""
+    from app.api.v1.connectors import upload_dir
+
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = await _lead_project(session, researcher_user)
+    good = _write_csv(tmp_path / "good.csv", [_nts_row()])
+    bad1 = tmp_path / "bad1.csv"
+    bad1.write_text("col1,col2\n1,2\n", encoding="utf-8")
+    bad2 = tmp_path / "bad2.csv"
+    bad2.write_text("other,header\n3,4\n", encoding="utf-8")
+    resp = await client.post(
+        _batch_url(project.id),
+        files=[
+            ("files", ("good.csv", good.read_bytes(), "text/csv")),
+            ("files", ("bad1.csv", bad1.read_bytes(), "text/csv")),
+            ("files", ("bad2.csv", bad2.read_bytes(), "text/csv")),
+        ],
+    )
+    assert resp.status_code == 422, resp.text
+    errors = resp.json()["errors"]
+    assert {e["name"] for e in errors} == {"bad1.csv", "bad2.csv"}
+    assert all("missing_columns" in e["detail"] for e in errors)
+    assert (await session.execute(select(ImportJob))).scalars().all() == []
+    assert not any(upload_dir().iterdir())  # written files deleted before the refusal
+
+
+async def test_import_connector_batch_empty_file_refused(
+    client, session, researcher_user, do_login, tmp_path, monkeypatch
+):
+    """R2: a 0-byte file is refused (422, named) before any job; the valid
+    file is also deleted (nothing is partially accepted)."""
+    from app.api.v1.connectors import upload_dir
+
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = await _lead_project(session, researcher_user)
+    good = _write_csv(tmp_path / "good.csv", [_nts_row()])
+    resp = await client.post(
+        _batch_url(project.id),
+        files=[
+            ("files", ("empty.csv", b"", "text/csv")),
+            ("files", ("good.csv", good.read_bytes(), "text/csv")),
+        ],
+    )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["errors"] == [{"name": "empty.csv", "detail": "empty"}]
+    assert (await session.execute(select(ImportJob))).scalars().all() == []
+    assert not any(upload_dir().iterdir())
+
+
+async def test_import_connector_batch_file_too_large_413(
+    client, session, researcher_user, do_login, tmp_path, monkeypatch
+):
+    """R2: one file beyond MAX_CONNECTOR_BYTES → 413, written files deleted, no job."""
+    from app.api.v1 import connectors as conn_api
+    from app.api.v1.connectors import upload_dir
+
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
+    monkeypatch.setattr(conn_api, "MAX_CONNECTOR_BYTES", 10)
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = await _lead_project(session, researcher_user)
+    good = _write_csv(tmp_path / "good.csv", [_nts_row()])  # far more than 10 bytes
+    resp = await client.post(
+        _batch_url(project.id), files=[("files", ("good.csv", good.read_bytes(), "text/csv"))]
+    )
+    assert resp.status_code == 413, resp.text
+    assert (await session.execute(select(ImportJob))).scalars().all() == []
+    assert not any(upload_dir().iterdir())
+
+
+async def test_import_connector_batch_total_too_large_413(
+    client, session, researcher_user, do_login, tmp_path, monkeypatch
+):
+    """R2: the lot beyond MAX_CONNECTOR_BATCH_BYTES → 413, written files deleted."""
+    from app.api.v1 import connectors as conn_api
+    from app.api.v1.connectors import upload_dir
+
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
+    monkeypatch.setattr(conn_api, "MAX_CONNECTOR_BYTES", 512 * 1024 * 1024)
+    monkeypatch.setattr(conn_api, "MAX_CONNECTOR_BATCH_BYTES", 30)
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = await _lead_project(session, researcher_user)
+    resp = await client.post(
+        _batch_url(project.id),
+        files=[
+            ("files", ("a.csv", b"0" * 16, "text/csv")),
+            ("files", ("b.csv", b"0" * 16, "text/csv")),  # total 32 > 30
+        ],
+    )
+    assert resp.status_code == 413, resp.text
+    assert (await session.execute(select(ImportJob))).scalars().all() == []
+    assert not any(upload_dir().iterdir())
+
+
+async def test_import_connector_batch_active_job_409(client, session, researcher_user, do_login):
+    """R6: same guard as the single-file endpoint — no active job per project."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = await _lead_project(session, researcher_user)
+    session.add(ImportJob(project_id=project.id, query="x", status=ImportJobStatus.RUNNING))
+    await session.commit()
+    resp = await client.post(_batch_url(project.id), files=[("files", ("a.csv", b"x", "text/csv"))])
+    assert resp.status_code == 409, resp.text
+
+
+async def test_import_connector_batch_rate_limit_shared_scope(
+    client, session, researcher_user, do_login, tmp_path, monkeypatch
+):
+    """R6: the batch shares the « import_connector » scope — 2 single-file
+    calls + 3 lots = 5, the 6th call (a lot) is rate-limited."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path))
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project = await _lead_project(session, researcher_user)
+    factory = async_sessionmaker(session.bind, class_=type(session), expire_on_commit=False)
+    monkeypatch.setattr("app.tasks.connector_import._session_factory_override", factory)
+    csv = _write_csv(tmp_path / "nts.csv", [_nts_row()])
+    mono = f"/api/v1/projects/{project.id}/import-connector/alures"
+    for _ in range(2):
+        r = await client.post(mono, content=csv.read_bytes(), headers={"content-type": "text/csv"})
+        assert r.status_code == 202, r.text
+    for _ in range(3):
+        r = await client.post(
+            f"{mono}/batch", files=[("files", ("nts.csv", csv.read_bytes(), "text/csv"))]
+        )
+        assert r.status_code == 202, r.text
+    r = await client.post(
+        f"{mono}/batch", files=[("files", ("nts.csv", csv.read_bytes(), "text/csv"))]
+    )
+    assert r.status_code == 429, r.text
+    assert r.json()["detail"] == "rate_limited"

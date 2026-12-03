@@ -41,6 +41,12 @@ BATCH = 1_000
 _session_factory_override: async_sessionmaker[AsyncSession] | None = None
 
 
+class BatchFileError(Exception):
+    """spec 2026-12-03-batch R4: the formatted « fichier k/n (nom) : … » error —
+    its message becomes ImportJob.error verbatim (via _sanitize_error, which
+    passes short messages through)."""
+
+
 # spec 2026-12-01-parallelisme-par-lead: file import touches no external API
 # (local file → articles) — it runs on the default queue, in parallel with the
 # NCBI imports (serialized on « ingest » by the per-process NCBI throttle).
@@ -63,6 +69,34 @@ def import_connector_task(
             error = exc
 
     thread = threading.Thread(target=_run, name=f"import-{connector_code}")
+    thread.start()
+    thread.join()
+    if error is not None:
+        raise error
+    return result
+
+
+@celery_app.task(name="diggypaper.import_connector_batch")
+def import_connector_batch_task(
+    project_id: str, connector_code: str, file_paths: list[str], user_id: str | None = None
+) -> dict:
+    """Sync Celery wrapper (same C1/C2 pattern as ``import_connector_task``):
+    a lot of 1..50 files → ONE ImportJob (spec 2026-12-03-batch R3), the files
+    are imported in list order (R4)."""
+    job_id = current_task.request.id
+    result: dict = {}
+    error: BaseException | None = None
+
+    def _run() -> None:
+        nonlocal result, error
+        try:
+            result = asyncio.run(
+                _import_connector_batch(project_id, connector_code, file_paths, job_id, user_id)
+            )
+        except BaseException as exc:
+            error = exc
+
+    thread = threading.Thread(target=_run, name=f"import-batch-{connector_code}")
     thread.start()
     thread.join()
     if error is not None:
@@ -117,7 +151,10 @@ async def _import_connector(
             job.result_json = {"phase": "reading"}
             await session.commit()
             try:
-                return await _do_import(session, project, job, connector_code, file_path)
+                counters = await _import_file_into_job(
+                    session, project, job, connector_code, file_path
+                )
+                return await _finish_success(session, project, job, counters)
             except Exception as exc:
                 await _record_failure(session, project, job, exc, restore=previous)
                 raise
@@ -127,9 +164,116 @@ async def _import_connector(
         Path(file_path).unlink(missing_ok=True)  # the uploaded file is consumed
 
 
-async def _do_import(
-    session: AsyncSession, project: Project, job: ImportJob, connector_code: str, file_path: str
+async def _import_connector_batch(
+    project_id: str,
+    connector_code: str,
+    file_paths: list[str],
+    job_id: str | None,
+    user_id: str | None = None,
+    session_factory=None,
 ) -> dict:
+    """Async core of the batch (spec 2026-12-03-batch R3/R4): ONE job for the
+    lot, created before the first file is processed; the files are imported in
+    list order, and the job goes FAILED (formatted error) at the first file
+    that fails — the earlier files stay imported (a rerun of the whole lot is
+    deduplicated on the native identifiers). The files are consumed in the
+    finally, like the single-file path."""
+    factory, engine = (session_factory or _session_factory_override), None
+    if factory is None:
+        engine, factory = _make_session_factory()
+    try:
+        project_uuid = uuid.UUID(project_id)
+        async with factory() as session:
+            if await _already_ran(session, job_id):
+                return {}
+            project = await session.get(Project, project_uuid, with_for_update=True)
+            if project is None:
+                raise LookupError(f"project not found: {project_id}")
+            if project.status == ProjectStatus.PROCESSING:
+                raise LookupError(f"project {project_id} is already PROCESSING")
+            previous = project.status
+            job = ImportJob(
+                project_id=project.id,
+                query=f"batch: {len(file_paths)} fichiers",
+                source=connector_code,
+                job_id=job_id,
+                kind="connector",
+                created_by=uuid.UUID(user_id) if user_id else None,
+            )
+            session.add(job)
+            project.status = ProjectStatus.PROCESSING
+            await session.commit()
+            job.status = ImportJobStatus.RUNNING
+            job.result_json = {"phase": "reading"}
+            await session.commit()
+            try:
+                return await _batch_do_import(session, project, job, connector_code, file_paths)
+            except Exception as exc:
+                await _record_failure(session, project, job, exc, restore=previous)
+                raise
+    finally:
+        if engine is not None:
+            await engine.dispose()
+        for file_path in file_paths:
+            Path(file_path).unlink(missing_ok=True)  # the uploaded files are consumed
+
+
+async def _batch_do_import(
+    session: AsyncSession,
+    project: Project,
+    job: ImportJob,
+    connector_code: str,
+    file_paths: list[str],
+) -> dict:
+    """The lot: one file after the other, in list order (R4). A failure of
+    file k stops the lot — its error becomes the job's, formatted « fichier
+    k/n (nom) : … »; the commits of files 1..k−1 are not rolled back."""
+    n = len(file_paths)
+    result: dict = {
+        "imported": 0,
+        "failed": 0,
+        "duplicates": 0,
+        "total_count": 0,
+        "truncated": False,
+    }
+    for i, file_path in enumerate(file_paths, start=1):
+        name = Path(file_path).name
+        try:
+            counters = await _import_file_into_job(
+                session,
+                project,
+                job,
+                connector_code,
+                file_path,
+                file_meta={"file_index": i, "file_count": n, "file_name": name},
+            )
+        except Exception as exc:
+            logger.exception("connector batch file %d/%d failed: %s", i, n, name)
+            raise BatchFileError(f"fichier {i}/{n} ({name}) : {exc}") from exc
+        for key in ("imported", "failed", "duplicates", "total_count"):
+            result[key] += counters[key]
+        result["truncated"] = result["truncated"] or counters["truncated"]
+    # R5: the final result keeps the position of the (last) file processed.
+    result |= {"file_index": n, "file_count": n, "file_name": Path(file_paths[-1]).name}
+    return await _finish_success(session, project, job, result)
+
+
+async def _import_file_into_job(
+    session: AsyncSession,
+    project: Project,
+    job: ImportJob,
+    connector_code: str,
+    file_path: str,
+    file_meta: dict | None = None,
+) -> dict:
+    """One connector file → corpus articles, into an EXISTING running job
+    (shared by the single-file core and the batch core).
+
+    Counters, commit per record, progress in ``result_json`` — for the batch,
+    plus ``file_meta`` = {file_index, file_count, file_name} (1-based, R5).
+    ``total`` = the file's record count (a first pass over the same iterator).
+    The caller finalizes the job (single file: _finish_success right away;
+    batch: only after the last file) and consumes the file (unlink)."""
     from app.connectors import iter_records
 
     cap = get_settings().import_max_articles
@@ -147,6 +291,9 @@ async def _do_import(
         if nid
     }
 
+    # First pass over the same iterator: the file's record count (the progress
+    # bar's done/total, R5 — the connector streams, there is no header count).
+    total = sum(1 for _ in iter_records(connector_code, file_path))
     imported = failed = done = duplicates = 0
     truncated = False
     batch: list[Article] = []
@@ -155,9 +302,11 @@ async def _do_import(
         job.result_json = {
             "phase": "importing",
             "done": done,
+            "total": total,
             "imported": imported,
             "failed": failed,
             "duplicates": duplicates,
+            **(file_meta or {}),
         }
         await session.commit()
 
@@ -205,15 +354,10 @@ async def _do_import(
         await session.commit()
     if truncated:
         logger.warning("connector import truncated at cap=%d (project %s)", cap, project.id)
-    return await _finish_success(
-        session,
-        project,
-        job,
-        {
-            "imported": imported,
-            "failed": failed,
-            "duplicates": duplicates,
-            "total_count": done,
-            "truncated": truncated,
-        },
-    )
+    return {
+        "imported": imported,
+        "failed": failed,
+        "duplicates": duplicates,
+        "total_count": done,
+        "truncated": truncated,
+    }

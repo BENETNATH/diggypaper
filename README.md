@@ -117,6 +117,12 @@ archive format that bundles a study for sharing or re-import.
   articles are imported and analyzed against a chosen search's criteria, and the lead is
   alerted by e-mail when some match. Imported articles enter the corpus (origin « watch »)
   and follow the normal review flow — the watch is an alert, not a silent acceptance.
+- **Connector file import** : a lead imports files from a registered source connector
+  (NTS / ALURES) on the Import page: several files in one transfer (one job, imported
+  sequentially, deduplicated on the connector's native identifier, current file position
+  « fichier k/N » in the jobs banner); a lot containing invalid files is refused as a
+  whole — every invalid file is listed by name and reason — before anything is imported.
+  Caps: 50 files per lot, 512 MB per file, 2 GB per lot; one active import per project.
 
 ### Asking questions to the corpus: the searches
 A project contains several **searches**. A search is a **question** (its answer
@@ -138,6 +144,11 @@ you ask a second question only to the articles retained by the first, without re
   item…) or on the same batch. Only one analysis runs at a time in a project, the following
   ones wait their turn. The question of an already analyzed or reviewed search can no longer be modified:
   a new search is created on the same batch.
+- **Portability** : a standard search travels between projects — duplicated into any
+  project the caller leads (question, answer items and the sections it reads; the batch
+  is the target's whole corpus and the copy stands alone), downloaded as a versioned
+  questionnaire (.json, v1) and re-imported into the creation form (prefilled — the
+  user creates the search).
 - Choice of **text parts** read by the models (abstract, methods, results…).
 - **Generative models** (local Ollama, or any OpenAI-compatible API): structured
   answers, free text and evidence citations. The *Models* page reads the resources of the
@@ -341,7 +352,9 @@ GET    /api/v1/projects/{pid}/export.xlsx?search=<sid>          # export (.bib /
 ```
 
 **Limits**: auth endpoints are IP-rate-limited and inference is per-user
-rate-limited (HTTP 429 `rate_limited` beyond the limit). A key inherits its
+rate-limited (HTTP 429 `rate_limited` beyond the limit). Connector file imports are
+per-user rate-limited too — the single-file and the batch endpoints share the same
+budget (one lot counts as one call). A key inherits its
 account's role and limits exactly: a member's key cannot do what the member
 cannot do.
 
@@ -415,7 +428,8 @@ The proxy must forward `Host`, `X-Forwarded-For` and `X-Forwarded-Proto`, and se
 `X-Frame-Options`, `Referrer-Policy`, `Content-Security-Policy` and masks its version;
 it **never trusts** an `X-Forwarded-For` or `X-Forwarded-Proto` coming from a client (only from
 `TRUSTED_PROXY_CIDR`). The proxy must accept large bodies and long requests (RO-Crate import:
-up to 1100 MB, 600 s) and must not buffer responses (the RAG chat streams over SSE).
+up to 1100 MB; connector file lot: up to 2 GB; 600 s) and must not buffer responses (the RAG
+chat streams over SSE).
 Example block for a front nginx:
 
 ```nginx
@@ -424,7 +438,7 @@ server {
     server_name diggypaper.exemple.fr;
     # ssl_certificate … ; ssl_certificate_key …
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    client_max_body_size 1100m;          # RO-Crate import
+    client_max_body_size 2100m;         # RO-Crate + connector file lot (2 Go)
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
@@ -656,10 +670,12 @@ SameSite=Strict, revoked on password change and on logout). Roles: `LEAD` / `ANN
 | GET | `/projects` | User's projects (+role, +article_count) |
 | POST | `/projects` | Create a project |
 | POST | `/projects/{id}/import` | Start the PubMed import |
+| POST | `/projects/{id}/import-connector/{code}` · `…/batch` | Connector file import — single file, or a lot (multipart, one job) |
 | GET | `/projects/{id}/articles` | List of articles |
 | GET | `/projects/{id}/articles/{aid}` | Article + methods text |
 | POST | `/projects/{id}/articles/{aid}/annotation` | Submit an annotation |
 | GET/POST | `/projects/{id}/searches` | Searches (question + batch of articles) ; `?search=<id>` on the results routes |
+| POST | `/projects/{id}/searches/{sid}/duplicate` | Duplicate a standard search into another project (portability) |
 | POST | `/projects/{id}/searches/preview` | Number of articles of a selection |
 | GET/POST | `/projects/{id}/gold` · `/gold/from-reviews` | References (gold) and addition from the reviews |
 | GET/POST | `/projects/{id}/prompts` | Versioned prompts |

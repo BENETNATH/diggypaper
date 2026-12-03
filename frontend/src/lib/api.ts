@@ -211,6 +211,7 @@ export interface SearchInfo {
   question: string | null;
   fields: SchemaField[];
   text_sections: string[] | null;
+  read_windows?: number | null;
   parent: { id: string; name: string } | null;
   parent_spec: Selection | null;
   created_at: string | null;
@@ -821,8 +822,19 @@ export interface ActiveProjectJob {
   status: "PENDING" | "RUNNING";
   /** import / fulltext: the query — analysis / benchmark: the search name (or null). */
   detail: string | null;
-  /** import / fulltext / analysis / benchmark progress (or null). */
-  progress: { done: number; total: number; model?: string; variant?: string } | null;
+  /** import / fulltext / analysis / benchmark progress (or null). The connector
+   * batch jobs (spec 2026-12-03-batch R5) carry the current file's position. */
+  progress:
+    | {
+        done: number;
+        total: number;
+        model?: string;
+        variant?: string;
+        file_index?: number;
+        file_count?: number;
+        file_name?: string;
+      }
+    | null;
   /** benchmark: the models tested; analysis: [model_used]. */
   models: string[] | null;
   /** analysis / benchmark: the linked search (for the link), or null. */
@@ -1745,6 +1757,18 @@ export interface SearchCreate {
 
 export const createSearch = (projectId: string, payload: SearchCreate): Promise<SearchInfo> =>
   request(`/projects/${projectId}/searches`, { method: "POST", body: JSON.stringify(payload) });
+
+/** Duplicate a standard search into another project (spec 2026-12-03 R1–R5). */
+export const duplicateSearch = (
+  projectId: string,
+  searchId: string,
+  targetProjectId: string,
+  name?: string
+): Promise<SearchInfo> =>
+  request(`/projects/${projectId}/searches/${searchId}/duplicate`, {
+    method: "POST",
+    body: JSON.stringify({ target_project_id: targetProjectId, ...(name ? { name } : {}) }),
+  });
 
 // --- Watches (corpus watch / veille) -----------------------------------------
 

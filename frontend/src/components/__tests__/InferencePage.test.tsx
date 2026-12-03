@@ -15,10 +15,12 @@ jest.mock("next-intl", () => {
 });
 jest.mock("next/navigation", () => {
   const replace = jest.fn();
+  const push = jest.fn();
   // The current URL params of the mocked location (set by the tests).
   const state = { searchParam: null as string | null, newParam: null as string | null };
   return {
     replace,
+    push,
     state,
     useParams: () => ({ id: "p1" }),
     useSearchParams: () => ({
@@ -31,7 +33,7 @@ jest.mock("next/navigation", () => {
       },
     }),
     usePathname: () => "/projects/p1/inference",
-    useRouter: () => ({ replace }),
+    useRouter: () => ({ replace, push }),
   };
 });
 jest.mock("@/lib/auth", () => ({ useAuth: jest.fn() }));
@@ -48,6 +50,7 @@ jest.mock("@/lib/api", () => ({
   deleteSearchJob: jest.fn(),
   previewSelection: jest.fn(),
   createSearch: jest.fn(),
+  duplicateSearch: jest.fn(),
   updateProject: jest.fn(),
   triggerInference: jest.fn(),
   rerunSearch: jest.fn(),
@@ -77,6 +80,7 @@ jest.mock("@/components/ChatRagPanel", () => ({
 const mockUseAuth = useAuth as unknown as jest.Mock;
 const nav = navModule as unknown as {
   replace: jest.Mock;
+  push: jest.Mock;
   state: { searchParam: string | null; newParam: string | null };
 };
 const listSearches = api.listSearches as jest.Mock;
@@ -89,6 +93,7 @@ const listGold = api.listGold as jest.Mock;
 const listSearchJobs = api.listSearchJobs as jest.Mock;
 const deleteSearchJob = api.deleteSearchJob as jest.Mock;
 const createSearch = api.createSearch as jest.Mock;
+const duplicateSearch = api.duplicateSearch as jest.Mock;
 const updateProject = api.updateProject as jest.Mock;
 const triggerInference = api.triggerInference as jest.Mock;
 const rerunSearch = api.rerunSearch as jest.Mock;
@@ -160,6 +165,8 @@ function mount(overrides: {
   fields?: SchemaField[];
   /** count of the selection preview (default 4) */
   preview?: number;
+  /** the project list (for the ⋯ duplicate menu); defaults to the current project only */
+  projects?: Array<{ id: string; title?: string; role_in_project?: "LEAD" | "ANNOTATOR" | null }>;
 }) {
   mockUseAuth.mockReturnValue({ user: overrides.user, loading: false });
   listSearches.mockResolvedValue(overrides.searches ?? [search]);
@@ -171,7 +178,9 @@ function mount(overrides: {
     gold: 0,
     searches: [],
   });
-  listProjects.mockResolvedValue([{ id: "p1", role_in_project: overrides.roleInProject ?? "LEAD" }]);
+  listProjects.mockResolvedValue(
+    overrides.projects ?? [{ id: "p1", title: "P1", role_in_project: overrides.roleInProject ?? "LEAD" }]
+  );
   getProject.mockResolvedValue({
     role_in_project: overrides.roleInProject ?? "LEAD",
     question_set: true,
@@ -203,6 +212,7 @@ beforeEach(() => {
   rerunSearch.mockReset();
   deleteSearchJob.mockReset();
   createSearch.mockReset();
+  duplicateSearch.mockReset();
   updateProject.mockReset();
   cancelInference.mockReset();
 });
@@ -269,8 +279,12 @@ describe("inference page — spec 2026-11-20-2 F3 (corpora + runs)", () => {
     expect(screen.getByText("q?")).toBeInTheDocument();
     expect(screen.getByText("AI")).toBeInTheDocument();
     expect(screen.getByText("badgeDraft")).toBeInTheDocument();
-    // the lead can edit the question
+    // R8: the ghost « Éditer la question » text button is replaced by a pencil icon
+    // (aria-label editQuestion, same action) + the ⋯ menu (aria-label moreActions)
     expect(screen.getByRole("button", { name: "editQuestion" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "moreActions" })).toBeInTheDocument();
+    // the old text button is gone (no visible « editQuestion » text anywhere)
+    expect(screen.queryByText("editQuestion")).not.toBeInTheDocument();
   });
 
   it("runs: both runs render (name, status badge, model, x/y, date)", async () => {
@@ -474,6 +488,130 @@ describe("inference page — spec 2026-11-20-2 F6 (edit corpus)", () => {
     );
     // the project's searches refetch (the corpus changed)
     await waitFor(() => expect(listSearches.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+});
+
+// spec 2026-12-03-search-portability — ⋯ menu (duplicate + download) + import .json.
+describe("inference page — spec 2026-12-03-search-portability (⋯ menu + import)", () => {
+  it("⋯ menu lists the lead projects (current excluded); click → duplicateSearch + navigate to the target", async () => {
+    duplicateSearch.mockResolvedValue({ id: "s-new" });
+    mount({
+      user: {},
+      roleInProject: "LEAD",
+      projects: [
+        { id: "p1", title: "Current", role_in_project: "LEAD" },
+        { id: "p2", title: "Target", role_in_project: "LEAD" },
+        { id: "p3", title: "Member", role_in_project: "ANNOTATOR" },
+      ],
+    });
+    await screen.findByText("corpusCard");
+    fireEvent.click(screen.getByRole("button", { name: "moreActions" }));
+    const menu = await screen.findByRole("menu");
+    await waitFor(() => expect(within(menu).queryByText("Target")).not.toBeNull());
+    // current (p1) and the non-lead (p3) are absent; only the lead target p2 is offered
+    expect(within(menu).getByText("Target")).toBeInTheDocument();
+    expect(within(menu).queryByText("Current")).not.toBeInTheDocument();
+    expect(within(menu).queryByText("Member")).not.toBeInTheDocument();
+    fireEvent.click(within(menu).getByText("Target"));
+    await waitFor(() => expect(duplicateSearch).toHaveBeenCalledWith("p1", "s1", "p2", "S1"));
+    await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/projects/p2/inference?search=s-new"));
+  });
+
+  it("⋯ menu: « download » builds the v1 questionnaire JSON + slugs the filename", async () => {
+    mount({ user: {}, roleInProject: "LEAD" });
+    await screen.findByText("corpusCard");
+    let anchor: HTMLAnchorElement | null = null;
+    const origCreate = document.createElement.bind(document);
+    const createSpy = jest
+      .spyOn(document, "createElement")
+      .mockImplementation((tag: string, options?: ElementCreationOptions) => {
+        const el = origCreate(tag, options);
+        if (tag === "a") anchor = el as HTMLAnchorElement;
+        return el;
+      });
+    // jsdom has no URL.createObjectURL — install throwaway fakes, restore after.
+    const anyUrl = URL as unknown as Record<string, unknown>;
+    const hadCreate = "createObjectURL" in anyUrl;
+    const hadRevoke = "revokeObjectURL" in anyUrl;
+    const origCreateObj = anyUrl.createObjectURL;
+    const origRevokeObj = anyUrl.revokeObjectURL;
+    anyUrl.createObjectURL = jest.fn(() => "blob:fake");
+    anyUrl.revokeObjectURL = jest.fn();
+    const createObj = anyUrl.createObjectURL as jest.Mock;
+    const clickSpy = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "moreActions" }));
+      const menu = await screen.findByRole("menu");
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /downloadJson/ }));
+
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      // the real Blob passed to createObjectURL carries the v1 questionnaire JSON
+      const blob = createObj.mock.calls[0][0] as Blob;
+      const text = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(blob);
+      });
+      expect(JSON.parse(text)).toEqual({
+        version: 1,
+        name: "S1",
+        question: "q?",
+        fields: [{ key: "ai", label: "AI", type: "boolean" }],
+        text_sections: ["methods"],
+        read_windows: null,
+      });
+      expect(anchor!.download).toBe("s1.json");
+    } finally {
+      createSpy.mockRestore();
+      clickSpy.mockRestore();
+      if (hadCreate) anyUrl.createObjectURL = origCreateObj;
+      else delete anyUrl.createObjectURL;
+      if (hadRevoke) anyUrl.revokeObjectURL = origRevokeObj;
+      else delete anyUrl.revokeObjectURL;
+    }
+  });
+
+  it("import: a valid v1 file prefills name / question / fields / sections", async () => {
+    nav.state.newParam = "1";
+    mount({ user: {}, roleInProject: "LEAD" });
+    await screen.findByText("newCorpusTitle");
+    // the create panel is open; its hidden file input is the only one on the page
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(
+      [
+        JSON.stringify({
+          version: 1,
+          name: "Imported",
+          question: "Imp?",
+          fields: [{ key: "yes", label: "Yes", type: "boolean" }],
+          text_sections: ["abstract"],
+          read_windows: 2,
+        }),
+      ],
+      "q.json",
+      { type: "application/json" }
+    );
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    await waitFor(
+      () => expect((screen.getByRole("textbox", { name: /nameLabel/ }) as HTMLInputElement).value).toBe("Imported")
+    );
+    expect(screen.getByRole("textbox", { name: /questionLabel/ })).toHaveValue("Imp?");
+  });
+
+  it("import: a broken JSON file → the error is shown, the form is intact, no create", async () => {
+    nav.state.newParam = "1";
+    createSearch.mockResolvedValue({ ...search, id: "s2" });
+    mount({ user: {}, roleInProject: "LEAD" });
+    await screen.findByText("newCorpusTitle");
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const bad = new File(["{ not json "], "bad.json", { type: "application/json" });
+    fireEvent.change(fileInput, { target: { files: [bad] } });
+    await waitFor(() => expect(screen.getByText("importInvalid")).toBeInTheDocument());
+    // the name field keeps its auto value (not prefilled), no create was triggered
+    expect((screen.getByRole("textbox", { name: /nameLabel/ }) as HTMLInputElement).value).toMatch(/^\d{6}-\d+$/);
+    expect(createSearch).not.toHaveBeenCalled();
   });
 });
 
