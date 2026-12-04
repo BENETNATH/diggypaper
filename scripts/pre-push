@@ -3,6 +3,9 @@
 # pre-push : exécute les linters du repo AVANT le push (parité avec le CI GitHub).
 # Le push est bloqué si un linter échoue. Détecte les layouts :
 #   python : ruff (racine ou backend/)          — check + format --check
+#            ty   (racine ou backend/)          — check (PHASE RAPPORT :
+#                  ne bloque pas tant que le repo a des diagnostics hérités ;
+#                  passer en bloquant après nettoyage, cf. spec 2026-12-04)
 #   js/ts  : npm run lint (racine ou frontend/) — si package.json a un script "lint"
 # Repo sans linter détecté : le hook passe silencieusement.
 fail=0
@@ -10,6 +13,14 @@ for d in . backend; do
   if [ -f "$d/pyproject.toml" ] && command -v ruff >/dev/null 2>&1; then
     echo "harness pre-push: ruff ($d)"
     (cd "$d" && ruff check . && ruff format --check .) || fail=1
+  fi
+  if [ -f "$d/pyproject.toml" ] && command -v ty >/dev/null 2>&1; then
+    echo "harness pre-push: ty ($d) — phase rapport"
+    tyout=$(cd "$d" && ty check . 2>&1); tyc=$?
+    echo "$tyout" | tail -1
+    if [ "$tyc" -ne 0 ]; then
+      echo "harness pre-push: ty ($d) : diagnostics présents — phase rapport, à corriger avant l'activation bloquante" >&2
+    fi
   fi
 done
 for d in . frontend; do
