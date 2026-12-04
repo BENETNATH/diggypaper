@@ -1,6 +1,6 @@
 # Backlog
 
-Mise à jour : 2026-12-03. Commits cités : `git log --oneline`.
+Mise à jour : 2026-12-04. Commits cités : `git log --oneline`.
 
 ## Ajouté le 2026-12-03
 
@@ -167,6 +167,12 @@ Mise à jour : 2026-12-03. Commits cités : `git log --oneline`.
    `backend/app/hal/__init__.py` : la notice reste en résumé seul (comme un article
    sans copie ouverte). Le fichier principal HAL est écrasant du PDF (vérifié
    2026-10-30) ; extracteur à écrire seulement si un corpus réel en dépend.
+2. **Batch upload plafonné à ~100 Mo/requête derrière Cloudflare** — la prod
+   (diggy.benetnath.fr) est proxifiée par Cloudflare, qui refuse à l'edge
+   (413) toute requête dont le corps dépasse ~100 Mo (plafond plan Free/Pro) —
+   l'app et le nginx du Pi (2100 m) ne sont jamais atteints. Décision
+   2026-12-04 : pas de changement côté app (pas de sous-lots automatiques) ;
+   les lots au-dessus sont envoyés par accès direct à la VM.
 
 ## Évolutions prévues
 
