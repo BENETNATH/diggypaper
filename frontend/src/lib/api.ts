@@ -1083,11 +1083,19 @@ export async function createPrompt(
 
 // --- Models (MODULE 3) ------------------------------------------------------
 
+/** The `/models` response: usable models + the number of active models on the
+ *  server (spec 2026-12-04: `total` distinguishes S0 "none on the server" from
+ *  S1 "none usable by this account"). */
+export async function listModelsFull(
+  projectId?: string
+): Promise<{ items: ModelInfo[]; total: number }> {
+  const q = projectId ? `?project_id=${projectId}` : "";
+  return request<{ items: ModelInfo[]; total: number }>(`/models${q}`);
+}
+
 /** Models the user can use (in this project if `projectId`). */
 export async function listModels(projectId?: string): Promise<ModelInfo[]> {
-  const q = projectId ? `?project_id=${projectId}` : "";
-  const data = await request<{ items: ModelInfo[] }>(`/models${q}`);
-  return data.items;
+  return (await listModelsFull(projectId)).items;
 }
 
 export interface ModelShare {

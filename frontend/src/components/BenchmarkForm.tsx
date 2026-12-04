@@ -43,6 +43,7 @@ export function BenchmarkForm({
   projectId,
   searches,
   models,
+  modelsTotal = 0,
   defaultSearchId,
   onLaunched,
   onCancel,
@@ -50,6 +51,8 @@ export function BenchmarkForm({
   projectId: string;
   searches: SearchInfo[];
   models: ModelInfo[];
+  /** Active models on the server (spec 2026-12-04: S1 = 0 usable + total > 0). */
+  modelsTotal?: number;
   defaultSearchId?: string;
   onLaunched: () => void;
   onCancel: () => void;
@@ -259,7 +262,9 @@ export function BenchmarkForm({
           <h3 className="text-sm font-semibold text-foreground">2. {t("models")}</h3>
           {models.length === 0 && (
             <p className="rounded-lg bg-warning/10 p-3 text-sm text-foreground">
-              {t("noModels")}{" "}
+              {/* spec 2026-12-04: S1 = no model usable by this account (the manage
+                  models link stays in both cases). */}
+              {modelsTotal > 0 ? t("noModelsAccess") : t("noModels")}{" "}
               <Link href="/models" className="font-medium text-primary hover:underline">
                 {t("manageModels")} →
               </Link>

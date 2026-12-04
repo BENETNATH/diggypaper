@@ -40,7 +40,7 @@ jest.mock("@/lib/api", () => ({
   getProject: jest.fn(),
   getOverview: jest.fn(),
   listJobs: jest.fn(),
-  listModels: jest.fn(),
+  listModelsFull: jest.fn(),
   updateProject: jest.fn(),
 }));
 
@@ -48,7 +48,7 @@ const mockUseAuth = useAuth as unknown as jest.Mock;
 const getProject = api.getProject as jest.Mock;
 const getOverview = api.getOverview as jest.Mock;
 const listJobs = api.listJobs as jest.Mock;
-const listModels = api.listModels as jest.Mock;
+const listModelsFull = api.listModelsFull as jest.Mock;
 const updateProject = api.updateProject as jest.Mock;
 
 const project = {
@@ -73,7 +73,7 @@ function mountDashboard() {
   getProject.mockResolvedValue(project);
   getOverview.mockResolvedValue(overview);
   listJobs.mockResolvedValue([]);
-  listModels.mockResolvedValue([{ id: "m1", name: "Kev" } as unknown as api.ModelInfo]);
+  listModelsFull.mockResolvedValue({ items: [{ id: "m1", name: "Kev" } as unknown as api.ModelInfo], total: 1 });
   return render(
     <Suspense fallback={null}>
       <ProjectPage />
@@ -155,7 +155,7 @@ describe("project dashboard — to-launch + KPI scope", () => {
     getProject.mockResolvedValue(project);
     getOverview.mockResolvedValue({ ...overview, searches });
     listJobs.mockResolvedValue([]);
-    listModels.mockResolvedValue([{ id: "m1", name: "Kev" } as unknown as api.ModelInfo]);
+    listModelsFull.mockResolvedValue({ items: [{ id: "m1", name: "Kev" } as unknown as api.ModelInfo], total: 1 });
     return render(
       <Suspense fallback={null}>
         <ProjectPage />
@@ -295,7 +295,7 @@ describe("project dashboard — spec v4 R6: chaîne + outillage optionnel", () =
     getProject.mockResolvedValue(project);
     getOverview.mockResolvedValue({ ...overview, searches });
     listJobs.mockResolvedValue([]);
-    listModels.mockResolvedValue([{ id: "m1", name: "Kev" } as unknown as api.ModelInfo]);
+    listModelsFull.mockResolvedValue({ items: [{ id: "m1", name: "Kev" } as unknown as api.ModelInfo], total: 1 });
     return render(
       <Suspense fallback={null}>
         <ProjectPage />
@@ -361,7 +361,7 @@ describe("project dashboard — spec v4 R6: chaîne + outillage optionnel", () =
     getProject.mockResolvedValue(project);
     getOverview.mockResolvedValue({ ...overview, articles: 0, fulltext: 0 });
     listJobs.mockResolvedValue([]);
-    listModels.mockResolvedValue([{ id: "m1", name: "Kev" } as unknown as api.ModelInfo]);
+    listModelsFull.mockResolvedValue({ items: [{ id: "m1", name: "Kev" } as unknown as api.ModelInfo], total: 1 });
     render(
       <Suspense fallback={null}>
         <ProjectPage />
@@ -383,7 +383,7 @@ describe("project dashboard — spec v4 R6: chaîne + outillage optionnel", () =
     getProject.mockResolvedValue(project);
     getOverview.mockResolvedValue({ ...overview, articles: 0, fulltext: 0 });
     listJobs.mockResolvedValue([]);
-    listModels.mockResolvedValue([]);
+    listModelsFull.mockResolvedValue({ items: [], total: 0 });
     render(
       <Suspense fallback={null}>
         <ProjectPage />

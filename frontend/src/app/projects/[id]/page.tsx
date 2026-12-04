@@ -13,7 +13,7 @@ import {
   getOverview,
   listJobs,
   keepProject,
-  listModels,
+  listModelsFull,
   updateProject,
   Project,
   ProjectOverview,
@@ -254,7 +254,8 @@ function ProjectDashboard() {
   const [overview, setOverview] = useState<ProjectOverview | null>(null);
   const [jobs, setJobs] = useState<ImportJob[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [modelCount, setModelCount] = useState<number | null>(null);
+  // spec 2026-12-04: S0/S1 — usable count + active-on-server total (one call).
+  const [modelsInfo, setModelsInfo] = useState<{ count: number; total: number } | null>(null);
   // spec clarte-3 R1: triage thresholds live on the overview (lead only); no policy = defaults 0.85/0.15.
   const [triage, setTriage] = useState<TriagePolicyValue>({ accept: 0.85, reject: 0.15 });
 
@@ -277,9 +278,9 @@ function ProjectDashboard() {
 
   useEffect(() => {
     load();
-    listModels(projectId)
-      .then((m) => setModelCount(m.length))
-      .catch(() => setModelCount(null));
+    listModelsFull(projectId)
+      .then((m) => setModelsInfo({ count: m.items.length, total: m.total }))
+      .catch(() => setModelsInfo(null));
   }, [load, projectId]);
 
   // Optimistic patch of the triage thresholds (project-level); rolled back on failure
@@ -334,17 +335,26 @@ function ProjectDashboard() {
         </div>
       )}
 
-      {!empty && modelCount === 0 && (
-        <div className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
-          {t("noModels")}{" "}
-          {user?.role === "ADMIN" ? (
-            <Link href="/models" className="font-medium text-primary hover:underline">
-              {t("addModels")} →
-            </Link>
-          ) : (
-            <span className="text-muted">{t("askAdmin")}</span>
-          )}
-        </div>
+      {/* spec 2026-12-04: S1 (no model usable by this account) gets the precise
+          banner without the add/ask-admin link — the action is in the copy;
+          S0 (nothing on the server) keeps the existing block. */}
+      {!empty && modelsInfo !== null && modelsInfo.count === 0 && (
+        modelsInfo.total > 0 ? (
+          <div className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
+            {t("noModelsAccess")}
+          </div>
+        ) : (
+          <div className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
+            {t("noModels")}{" "}
+            {user?.role === "ADMIN" ? (
+              <Link href="/models" className="font-medium text-primary hover:underline">
+                {t("addModels")} →
+              </Link>
+            ) : (
+              <span className="text-muted">{t("askAdmin")}</span>
+            )}
+          </div>
+        )
       )}
 
       {/* Global counts: distinct articles, across all searches.
@@ -494,7 +504,7 @@ function ProjectDashboard() {
       )}
 
       {/* spec v4: empty project → the 4-step onboarding (KPIs, analyses and accordions stay hidden) */}
-      {empty && <OnboardingSteps projectId={projectId} modelCount={modelCount} isLead={isLead} />}
+      {empty && <OnboardingSteps projectId={projectId} modelCount={modelsInfo?.count ?? null} isLead={isLead} />}
 
       {/* spec clarte-3 R5: optional tooling — a compact reminder, no cards
           (surfaces policy: semantic tokens only, bg-surface-muted, no border, no violet). */}

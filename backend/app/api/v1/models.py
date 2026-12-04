@@ -360,7 +360,11 @@ async def register_ollama(payload: PullRequest, db: DbDep, user: UserDep) -> dic
 async def list_models(
     db: DbDep, user: UserDep, project_id: Annotated[uuid.UUID | None, Query()] = None
 ) -> dict:
-    """Active models accessible to the user (``project_id``: those usable there)."""
+    """Active models accessible to the user (``project_id``: those usable there).
+
+    ``total`` counts the active models in the registry, independent of access
+    and project scope (spec 2026-12-04: the S0/S1 distinction of the empty
+    states — empty items + total > 0 means "none usable by this account")."""
     items = (
         (
             await db.execute(
@@ -372,7 +376,12 @@ async def list_models(
         .scalars()
         .all()
     )
-    return {"items": [_payload(m, user) for m in items]}
+    total = (
+        await db.execute(
+            select(func.count()).select_from(ModelRegistry).where(ModelRegistry.is_active.is_(True))
+        )
+    ).scalar_one()
+    return {"items": [_payload(m, user) for m in items], "total": total}
 
 
 @router.post("", status_code=201)

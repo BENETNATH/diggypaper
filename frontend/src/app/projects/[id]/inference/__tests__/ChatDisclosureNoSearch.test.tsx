@@ -38,7 +38,7 @@ jest.mock("@/lib/useSearch", () => ({
 jest.mock("@/lib/api", () => ({
   ...jest.requireActual("@/lib/api"),
   getOverview: jest.fn().mockResolvedValue({ articles: 5000 }),
-  listModels: jest.fn().mockResolvedValue([]),
+  listModelsFull: jest.fn().mockResolvedValue({ items: [], total: 0 }),
 }));
 jest.mock("@/lib/role", () => ({
   roleFromList: jest.fn().mockResolvedValue("LEAD"),

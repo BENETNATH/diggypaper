@@ -174,6 +174,45 @@ async def test_project_share_grants_lead_only_not_every_member(
     assert await _names(client, project_id=str(project.id)) == ["My-GPT"]
 
 
+async def test_list_models_total_distinguishes_no_model_from_no_access(
+    client, session, alice, bob, admin_user, public_urls
+):
+    """S1 (spec 2026-12-04): the model shared to the project shows in ``total``
+    even when the caller (annotator) cannot use it; admin sees both."""
+    project = await _project(session, alice)
+    session.add(
+        ProjectMember(
+            project_id=project.id, user_id=bob.id, role_in_project=ProjectMemberRole.ANNOTATOR
+        )
+    )
+    await session.commit()
+    await _login(client, "alice@lab.fr", "alice-pass-123")
+    mid = (await client.post(f"{API}/models/external", json=EXT)).json()["id"]
+    assert (
+        await client.post(f"{API}/models/{mid}/shares", json={"project_id": str(project.id)})
+    ).status_code == 201
+
+    # T1 (S1): annotator of the project → no usable model, one active on the server
+    await _login(client, "bob@lab.fr", "bob-pass-12345")
+    body = (await client.get(f"{API}/models", params={"project_id": str(project.id)})).json()
+    assert body["items"] == []
+    assert body["total"] == 1
+
+    # T2 (control): admin → the model is usable, same total
+    await _login(client, "admin@lab.fr", "admin-pass-123")
+    body = (await client.get(f"{API}/models")).json()
+    assert [m["name"] for m in body["items"]] == ["My-GPT"]
+    assert body["total"] == 1
+
+
+async def test_list_models_total_zero_on_empty_registry(client, alice):
+    # T3 (S0): nothing on the server → total 0 (independent of access)
+    await _login(client, "alice@lab.fr", "alice-pass-123")
+    body = (await client.get(f"{API}/models")).json()
+    assert body["items"] == []
+    assert body["total"] == 0
+
+
 async def test_platform_model_needs_a_share_and_inference_checks_it(
     client, session, admin_user, alice
 ):

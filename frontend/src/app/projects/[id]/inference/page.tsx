@@ -16,7 +16,7 @@ import {
   getOverview,
   getProject,
   listGold,
-  listModels,
+  listModelsFull,
   listProjects,
   listSearchJobs,
   rerunSearch,
@@ -258,6 +258,8 @@ function AnalyseContent() {
   const [q, setQ] = useState<{ question: string; fields: SchemaField[]; sections: string[] } | null>(null);
   const [busy, setBusy] = useState<InferenceJob | null>(null); // the project's in-progress job (one per project)
   const [models, setModels] = useState<ModelInfo[]>([]);
+  // spec 2026-12-04: active models on the server (forwarded to the chat: S1 placeholder).
+  const [modelsTotal, setModelsTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
   // Target projects of the ⋯ menu: every project the caller leads (current excluded).
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -382,7 +384,12 @@ function AnalyseContent() {
   }, [projectId, searches, user]);
 
   useEffect(() => {
-    listModels(projectId).then(setModels).catch(() => {});
+    listModelsFull(projectId)
+      .then((r) => {
+        setModels(r.items);
+        setModelsTotal(r.total);
+      })
+      .catch(() => {});
   }, [projectId]);
 
   // The ⋯ menu lists the projects the caller leads (target candidates for the duplicate).
@@ -776,7 +783,7 @@ function AnalyseContent() {
                 {t("chatTitle")}
               </summary>
               <div className="mt-3">
-                <ChatRagPanel projectId={projectId} models={models} isLead={isLead} searches={[]} />
+                <ChatRagPanel projectId={projectId} models={models} modelsTotal={modelsTotal} isLead={isLead} searches={[]} />
               </div>
             </details>
           </>
@@ -1101,6 +1108,7 @@ function AnalyseContent() {
           <ChatRagPanel
             projectId={projectId}
             models={models}
+            modelsTotal={modelsTotal}
             isLead={isLead}
             searches={(searches ?? []).filter((s) => s.kind === "standard")}
             resultsRequest={chatRequest}

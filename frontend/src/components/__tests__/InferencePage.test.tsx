@@ -44,7 +44,7 @@ jest.mock("@/lib/api", () => ({
   getProject: jest.fn(),
   getOverview: jest.fn(),
   listProjects: jest.fn(),
-  listModels: jest.fn(),
+  listModelsFull: jest.fn(),
   listGold: jest.fn(),
   listSearchJobs: jest.fn(),
   deleteSearchJob: jest.fn(),
@@ -88,7 +88,7 @@ const getInference = api.getInference as jest.Mock;
 const getProject = api.getProject as jest.Mock;
 const getOverview = api.getOverview as jest.Mock;
 const listProjects = api.listProjects as jest.Mock;
-const listModels = api.listModels as jest.Mock;
+const listModelsFull = api.listModelsFull as jest.Mock;
 const listGold = api.listGold as jest.Mock;
 const listSearchJobs = api.listSearchJobs as jest.Mock;
 const deleteSearchJob = api.deleteSearchJob as jest.Mock;
@@ -189,7 +189,7 @@ function mount(overrides: {
     text_sections: ["methods"],
     article_count: overrides.articleCount ?? 10,
   });
-  listModels.mockResolvedValue(models);
+  listModelsFull.mockResolvedValue({ items: models, total: models.length });
   listGold.mockResolvedValue([]);
   listSearchJobs.mockResolvedValue({ jobs: overrides.jobs ?? [] });
   getInference.mockResolvedValue(overrides.busy ?? null);

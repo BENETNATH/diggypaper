@@ -13,7 +13,7 @@ jest.mock("next/navigation", () => ({ useRouter: () => ({ push: jest.fn(), repla
 jest.mock("@/lib/auth", () => ({ useAuth: jest.fn() }));
 jest.mock("@/lib/api", () => ({
   ...jest.requireActual("@/lib/api"),
-  listModels: jest.fn().mockResolvedValue([]),
+  listModelsFull: jest.fn().mockResolvedValue({ items: [], total: 0 }),
   listOllama: jest.fn().mockResolvedValue({ items: [], pulls: {} }),
   getModelCapabilities: jest.fn(),
   pullOllama: jest.fn(),

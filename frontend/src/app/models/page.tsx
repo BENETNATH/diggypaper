@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import {
-  listModels,
+  listModelsFull,
   deleteModel,
   listOllama,
   pullOllama,
@@ -39,6 +39,8 @@ function ModelsContent() {
   const [deleteTarget, setDeleteTarget] = useState<ModelInfo | null>(null);
   const [sharing, setSharing] = useState<string | null>(null);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
+  // spec 2026-12-04: active models on the server (S1 = models empty + total > 0).
+  const [modelsTotal, setModelsTotal] = useState(0);
   const [detected, setDetected] = useState<OllamaModel[]>([]);
   const [pulls, setPulls] = useState<Record<string, Pull>>({});
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +60,9 @@ function ModelsContent() {
 
   const load = useCallback(async () => {
     try {
-      setModels(await listModels());
+      const r = await listModelsFull();
+      setModels(r.items);
+      setModelsTotal(r.total);
     } catch (e) {
       setError(e instanceof Error ? modelErrorMessage(e.message, t) : "error");
     }
@@ -222,6 +226,10 @@ function ModelsContent() {
       <Card title={t("installedTitle")}>
         {models === null ? (
           <Skeleton rows={2} height="h-10" />
+        ) : models.length === 0 && modelsTotal > 0 ? (
+          // spec 2026-12-04: S1 — tested BEFORE the "detected" state: models exist on
+          // the server, none is shared with this account (the add form stays below).
+          <EmptyState title={t("emptyAccessTitle")} hint={t("emptyAccessHint")} />
         ) : models.length === 0 && detected.length === 0 ? (
           <EmptyState
             title={t("empty")}

@@ -25,6 +25,8 @@ type Props = {
   projectId: string;
   /** Models the member can use (from the project, already filtered). */
   models: ModelInfo[];
+  /** Active models on the server (spec 2026-12-04: S1 = 0 usable + total > 0). */
+  modelsTotal?: number;
   /** Lead or admin of the project (shows the « Indexer le corpus » button). */
   isLead: boolean;
   /** Standard searches the member can scope the chat to (empty → no selector). */
@@ -102,7 +104,7 @@ function CitationsList({
  * A permanent, mode-aware disclosure (R6) under the mode selector, with a
  * keyboard-accessible tooltip (aria-describedby). No persistence (RGPD).
  */
-export function ChatRagPanel({ projectId, models, isLead, searches = [], resultsRequest }: Props) {
+export function ChatRagPanel({ projectId, models, modelsTotal = 0, isLead, searches = [], resultsRequest }: Props) {
   const t = useTranslations("chatRag");
   const apiError = useApiError();
   const searchId = useSearchId(projectId);
@@ -327,7 +329,9 @@ export function ChatRagPanel({ projectId, models, isLead, searches = [], results
           disabled={busy || models.length === 0}
           className="rounded-lg border border-border bg-surface px-2 py-1 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
         >
-          {models.length === 0 && <option value="">{t("noModel")}</option>}
+          {models.length === 0 && (
+            <option value="">{modelsTotal > 0 ? t("noModelAccess") : t("noModel")}</option>
+          )}
           {models.map((m) => (
             <option key={m.id} value={m.name}>
               {m.name}

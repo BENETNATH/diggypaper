@@ -7,7 +7,7 @@ import { useTranslations } from "next-intl";
 import {
   getProject,
   listBenchmarks,
-  listModels,
+  listModelsFull,
   cancelBenchmark,
   deleteBenchmark,
   rerunBenchmark,
@@ -45,6 +45,8 @@ function BenchmarksContent() {
   // spec clarte-2 R3: the corpus size gates the page-level empty state
   const [project, setProject] = useState<Project | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
+  // spec 2026-12-04: active models on the server (S1 warning in the form).
+  const [modelsTotal, setModelsTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   // Concordance scope (spec 2026-11-08): one search selector for both panels.
@@ -63,7 +65,12 @@ function BenchmarksContent() {
 
   useEffect(() => {
     load();
-    listModels(projectId).then(setModels).catch(() => {});
+    listModelsFull(projectId)
+      .then((r) => {
+        setModels(r.items);
+        setModelsTotal(r.total);
+      })
+      .catch(() => {});
     getProject(projectId).then(setProject).catch(() => {});
   }, [load, projectId]);
 
@@ -181,6 +188,7 @@ function BenchmarksContent() {
           projectId={projectId}
           searches={searches}
           models={models}
+          modelsTotal={modelsTotal}
           defaultSearchId={currentSearch(searches, searchId)?.id}
           onLaunched={() => {
             setShowForm(false);

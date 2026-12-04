@@ -25,7 +25,7 @@ const mockUseSearches = jest.fn();
 jest.mock("@/lib/api", () => ({
   ...jest.requireActual("@/lib/api"),
   listBenchmarks: jest.fn().mockResolvedValue([]),
-  listModels: jest.fn().mockResolvedValue([]),
+  listModelsFull: jest.fn().mockResolvedValue({ items: [], total: 0 }),
   getProject: jest.fn().mockResolvedValue({ article_count: 10, role_in_project: "LEAD" }),
   cancelBenchmark: jest.fn(),
   deleteBenchmark: jest.fn(),
