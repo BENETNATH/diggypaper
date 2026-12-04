@@ -5,10 +5,11 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import Project, User, UserRole
+from app.emails import Mailer
 from app.tasks.notify import _format_stats, notify_job_complete
 
 
-class FakeMailer:
+class FakeMailer(Mailer):
     def __init__(self) -> None:
         self.sent: list[dict[str, str]] = []
         self.fail = False

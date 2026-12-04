@@ -403,7 +403,7 @@ async def test_chat_stream_duration_cap_raises(monkeypatch):
 
             return gen()
 
-    class _SlowClient:
+    class _SlowClient(httpx.AsyncClient):
         def __init__(self, lines: list[str], delay: float) -> None:
             self._resp = _SlowResponse(lines, delay)
 
@@ -449,12 +449,12 @@ async def test_chat_stream_within_cap_ok(monkeypatch):
 def _sse_events(lines: list[str]) -> dict[str, list[dict]]:
     """Parses raw SSE lines into {event: [data dicts]}."""
     events: dict[str, list[dict]] = {}
-    current = None
+    current: str | None = None
     for line in lines:
         if line.startswith("event: "):
             current = line[len("event: ") :].strip()
             events.setdefault(current, [])
-        elif line.startswith("data: "):
+        elif line.startswith("data: ") and current is not None:
             events[current].append(json.loads(line[len("data: ") :]))
     return events
 

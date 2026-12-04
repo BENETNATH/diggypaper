@@ -17,6 +17,7 @@ from app.db.models import (
     ProjectMember,
     ProjectMemberRole,
 )
+from app.inference import OpenAICompatibleService
 from app.searches import ensure_default_search
 
 
@@ -797,7 +798,7 @@ async def test_resume_inference_skips_done_articles(engine, session, fake_redis)
     session.add(job)
     await session.commit()
 
-    class Chat:
+    class Chat(OpenAICompatibleService):
         def __init__(self):
             self.calls = 0
 

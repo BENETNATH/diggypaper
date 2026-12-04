@@ -264,10 +264,11 @@ async def test_query_volume_hal_error_502(client, session, researcher_user, do_l
 
     monkeypatch.setattr(hal, "_sleep", _noop)
 
-    def _client_502(status_code=None, timeout=False):
+    def _client_502(status_code: int | None = None, timeout: bool = False):
         def handler(_request: httpx.Request) -> httpx.Response:
             if timeout:
                 raise httpx.ConnectTimeout("boom")
+            assert status_code is not None  # le timeout ne passe pas par là
             return httpx.Response(status_code, json={})
 
         real = httpx.AsyncClient

@@ -97,7 +97,7 @@ async def search_project(session, researcher_user):
 
 
 async def test_rrf_fuses_rankings():
-    a, b, c = "a", "b", "c"
+    a, b, c = (uuid.uuid4(), 0), (uuid.uuid4(), 0), (uuid.uuid4(), 0)
     fused = _rrf([[a, b, c], [c, a, b]])
     assert fused[a] == 1 / (RRF_K + 1) + 1 / (RRF_K + 2)
     assert fused[c] == 1 / (RRF_K + 3) + 1 / (RRF_K + 1)

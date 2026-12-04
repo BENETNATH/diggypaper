@@ -122,6 +122,7 @@ async def patch_user(user_id: uuid.UUID, payload: UserPatch, db: DbDep, admin: A
     if payload.can_create_projects is not None:
         user.can_create_projects = payload.can_create_projects
     await db.commit()
+    assert user.role is not None  # server_default RESEARCHER
     return {"id": str(user.id), "is_active": user.is_active, "role": user.role.value}
 
 
@@ -245,7 +246,7 @@ async def resend_invitation(invitation_id: uuid.UUID, db: DbDep, admin: AdminDep
 async def revoke_invitation(invitation_id: uuid.UUID, db: DbDep, admin: AdminDep) -> None:
     """Revokes: the link already sent stops working."""
     res = await db.execute(delete(Invitation).where(Invitation.id == invitation_id))
-    if not res.rowcount:
+    if not res.rowcount:  # ty: ignore[missing-attribute] — CursorResult.rowcount, stubs élargissent en Result
         raise HTTPException(status_code=404, detail="invitation not found")
     await db.commit()
 

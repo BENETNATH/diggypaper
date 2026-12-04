@@ -7,6 +7,7 @@ import ssl
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from cryptography import x509
@@ -23,7 +24,7 @@ HOSTNAME = "smtp.test.internal"
 
 
 def _settings(port: int = 587, use_tls: bool = True, **kw) -> Settings:
-    base = dict(
+    base: dict[str, Any] = dict(
         smtp_host="smtp.example",
         smtp_port=port,
         smtp_user="u",

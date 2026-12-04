@@ -81,8 +81,10 @@ async def watch_project(session, researcher_user, client, do_login, default_sear
 
 
 def test_primary_field_is_the_first_or_marked():
-    assert primary_field([{"key": "a"}, {"key": "b", "primary": True}])["key"] == "b"
-    assert primary_field([{"key": "a"}, {"key": "b"}])["key"] == "a"
+    f = primary_field([{"key": "a"}, {"key": "b", "primary": True}])
+    assert f is not None and f["key"] == "b"
+    f = primary_field([{"key": "a"}, {"key": "b"}])
+    assert f is not None and f["key"] == "a"
     assert primary_field(None) is None
 
 
@@ -739,7 +741,9 @@ async def test_pass_no_new_no_inference(session, watch_project):
     res = await run_watch_pass(
         session, w, client=None, adapter=FakeAdapter([]), launch_inference=launcher
     )
+    assert res is not None  # le pass a tourné
     assert res["found"] == 0 and res["imported"] == 0 and res["job_id"] is None
+    assert w.last_matched is not None  # le pass a mis à jour last_matched
     assert w.last_matched["found"] == 0 and w.last_matched["matched"] == 0
     assert not launcher.calls
     assert w.last_run_at is not None  # advanced after the re-push even with no new
@@ -1294,8 +1298,12 @@ async def test_run_all_one_session_per_watch(engine, session, watch_project, mon
     assert ran == [first, second]
     original = {w1.id: "one", w2.id: "two"}
     async with factory() as s:
-        assert (await s.get(Watch, first)).query == original[first]  # rolled back
-        assert (await s.get(Watch, second)).query == "changed"
+        first_w = await s.get(Watch, first)
+        assert first_w is not None  # watch créé plus haut
+        assert first_w.query == original[first]  # rolled back
+        second_w = await s.get(Watch, second)
+        assert second_w is not None  # watch créé plus haut
+        assert second_w.query == "changed"
 
 
 async def test_pass_dying_after_import_retries_its_articles(session, watch_project):

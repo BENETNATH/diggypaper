@@ -277,7 +277,10 @@ async def test_smtp_test_ok(client, session, admin_user, do_login, monkeypatch):
     resp = await client.post("/api/v1/admin/settings/smtp/test", json={})
     assert resp.status_code == 200
     assert resp.json() == {"sent": True}
+    from app.emails import Mailer
+
     mailer = captured["mailer"]
+    assert isinstance(mailer, Mailer)  # _fake_mailing fournit un Mailer
     s = mailer._settings
     assert s.smtp_host == "smtp.test.local"
     assert s.smtp_port == 2525

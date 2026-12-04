@@ -12,6 +12,7 @@ import uuid
 from collections.abc import Sequence
 
 import sqlalchemy as sa
+import sqlalchemy.dialects.postgresql  # noqa: F401  (sa.dialects.postgresql ci-dessous)
 
 from alembic import op
 

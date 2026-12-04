@@ -76,6 +76,7 @@ async def _get_with_retry(
             continue
         _raise_for_status(resp)
         return resp
+    raise EpmcError("timeout")  # inatteignable : chaque itération retourne ou lève
 
 
 def _check_xml_size(resp: httpx.Response) -> None:
@@ -215,7 +216,7 @@ class EuropePMCAdapter:
                     metas.append(_parse_result(r))
         return metas
 
-    async def fetch_fulltext(self, id: str) -> tuple[str, list[dict]] | None:
+    async def fetch_fulltext(self, id: str) -> tuple[str | None, list[dict]] | None:
         if not id:
             return None
         try:

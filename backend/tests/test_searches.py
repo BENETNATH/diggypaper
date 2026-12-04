@@ -25,6 +25,7 @@ from app.db.models import (
     Search,
     SearchArticle,
 )
+from app.inference import OpenAICompatibleService
 from app.tasks.inference import _run_inference
 
 FIELDS = [{"key": "ai", "label": "AI", "type": "boolean"}]
@@ -252,10 +253,13 @@ async def test_inference_runs_only_on_the_search_lot(engine, session, corpus, fa
     session.add(job)
     await session.commit()
 
-    class Fake:
+    class Fake(OpenAICompatibleService):
         calls = 0
 
-        async def infer(self, *a):
+        def __init__(self) -> None:
+            pass
+
+        async def infer(self, model, system_prompt, user_prompt):
             Fake.calls += 1
             return {"ai": True, "confidence_score": 0.9, "evidence_quotes": []}
 

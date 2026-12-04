@@ -29,6 +29,8 @@ import time
 import uuid
 from datetime import UTC, datetime
 
+import httpx
+from redis.asyncio import Redis as _Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -185,10 +187,10 @@ def inference_task(self, inference_job_id: str) -> dict:
 
 async def _run_inference(
     inference_job_id: str,
-    session_factory=None,
-    http=None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    http: httpx.AsyncClient | None = None,
     inference: OpenAICompatibleService | None = None,
-    redis=None,
+    redis: _Redis | None = None,
 ) -> dict:
     """Async core of the mass inference.
 
@@ -268,6 +270,7 @@ async def _run_inference(
                     m = registry.get(name) if name else None
                     if m is None:
                         continue
+                    assert m.backend_type is not None  # server_default OLLAMA
                     key = model_lock_key(m.backend_type, model_lock_identifier(m))
                     if key not in keys:  # same model or same key on both sides: a single key
                         keys.append(key)
@@ -282,6 +285,7 @@ async def _run_inference(
                         own_redis = True
                     ttl = await _lock_ttl(session)
                 # fixed order: no livelock between jobs with inverted main/prefilter roles
+                assert redis_client is not None  # créé ci-dessus si keys non vide
                 for key in sorted(keys):
                     token = uuid.uuid4().hex
                     try:
@@ -367,6 +371,7 @@ async def _run_inference(
             await _release_lock(redis_client, key, token)
         if own_redis:
             try:
+                assert redis_client is not None  # propre client (own_redis)
                 await redis_client.aclose()
             except Exception:  # noqa: BLE001 - closing the client must not break the job
                 pass
@@ -627,6 +632,7 @@ async def _do_inference(
         """Non-Ollama backend: the stage's first served version fills the job's
         snapshot, even if that stage does not produce the prediction (a prefilter that
         never rejects)."""
+        assert job.model_info is not None  # assigné au démarrage du run (snapshot)
         snap = job.model_info[stage] or {}
         version = meta.get("served_model")
         if version and not snap.get("version") and snap.get("backend") not in (None, "OLLAMA"):
@@ -705,6 +711,7 @@ async def _do_inference(
             continue
         # Normalisation de la sortie modèle (jamais sur les réponses humaines, R3).
         prediction = coerce_prediction(fields, prediction)
+        assert prediction is not None  # entrée dict (predict) → sortie dict
         confidence = metrics.confidence(prediction.get("confidence_score"))
         status = _triage(confidence, triage_policy)
         if status == PredictionStatus.AUTO_ACCEPTED:
@@ -714,6 +721,7 @@ async def _do_inference(
         else:
             needs_review += 1
         processed += 1
+        assert job.model_info is not None  # assigné au démarrage du run (snapshot)
         snap = job.model_info[stage] or {}
         if snap.get("backend") in (None, "OLLAMA"):
             version = snap.get("version")

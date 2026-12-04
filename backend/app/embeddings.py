@@ -72,9 +72,12 @@ class _SentenceTransformerEmbedder(Embedder):
         device = _pick_device()
         logger.info("embeddings: device=%s", device)
         self._model = SentenceTransformer(name, device=device)
-        # sentence-transformers >= 3.x renamed the method; fall back for older.
-        dim_fn = getattr(self._model, "get_embedding_dimension", None)
-        self.dim = int((dim_fn or self._model.get_sentence_embedding_dimension)())
+        # shortcut: sentence-transformers >= 3.x only (6.x installé) — la vieille
+        # méthode est supprimée ; à réintroduire en fallback si < 3.x redevient supporté
+        dim = self._model.get_embedding_dimension()
+        if dim is None:
+            raise ValueError(f"embedding dimension unavailable for {name}")
+        self.dim = int(dim)
 
     def embed(self, text: str) -> list[float]:
         vec = self._model.encode(text, normalize_embeddings=True)

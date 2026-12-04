@@ -27,7 +27,7 @@ async def _invite(client, do_login, email: str, language: str | None = None) -> 
     assert resp.status_code == 202
 
 
-def _forge_invite_claims(email: str, **extra) -> dict:
+def _forge_invite_claims(email: str, **extra) -> str:
     settings = get_settings()
     now = datetime.now(UTC)
     claims = {

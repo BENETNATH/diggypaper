@@ -1,11 +1,12 @@
 """Tests for app/ci.py (CI state of the running commit) — 100% offline."""
 
+import httpx
 import pytest
 
 from app import ci
 
 
-class FakeClient:
+class FakeClient(httpx.Client):
     """Minimal httpx.Client stand-in: records calls, returns canned check-runs."""
 
     def __init__(self, runs: list[dict] | None = None, status_code: int = 200):
@@ -13,7 +14,7 @@ class FakeClient:
         self._status_code = status_code
         self.calls = 0
 
-    def get(self, url):
+    def get(self, *args, **kwargs):
         self.calls += 1
 
         class R:
@@ -27,8 +28,12 @@ class FakeClient:
         return R(self)
 
 
-class BoomClient:
-    def get(self, url):
+class BoomClient(httpx.Client):
+    def __init__(self) -> None:
+        # fake: pas de transport réel
+        pass
+
+    def get(self, *args, **kwargs):
         raise ConnectionError("boom")
 
 

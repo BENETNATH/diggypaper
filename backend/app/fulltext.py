@@ -216,7 +216,11 @@ async def _pdf_candidates(
     if doi and not found:  # last resort: do not hammer a rate-limited endpoint per article
         found += await _s2_pdf(doi, http)
     seen: set[str] = set()
-    unique = [(u, v) for u, v in found if not (u in seen or seen.add(u))]
+    unique = []
+    for u, v in found:
+        if u not in seen:
+            seen.add(u)
+            unique.append((u, v))
     rank = {"published": 0, "accepted": 1, "": 2, "preprint": 3}
     return sorted(unique, key=lambda uv: rank[uv[1]])
 

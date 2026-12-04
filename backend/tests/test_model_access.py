@@ -15,7 +15,7 @@ import pytest
 from app.model_access import PinnedTransport, _PinnedBackend, pinned_client
 
 
-class _RecordingBackend:
+class _RecordingBackend(httpcore.AsyncNetworkBackend):
     """Stands in for the default backend: records what connect_tcp targets."""
 
     def __init__(self):
@@ -35,7 +35,7 @@ class _RecordingBackend:
 async def test_pinned_backend_connects_to_the_validated_ip():
     """connect_tcp must target the pinned IP, whatever the requested host."""
     inner = _RecordingBackend()
-    backend = _PinnedBackend("203.0.113.7", inner=inner)  # type: ignore[arg-type]
+    backend = _PinnedBackend("203.0.113.7", inner=inner)
     await backend.connect_tcp("api.example.com", 443)
     assert inner.tcp == [("203.0.113.7", 443)]
 
@@ -45,12 +45,13 @@ async def test_pinned_transport_keeps_the_hostname_for_sni():
     the TCP target is replaced by the backend."""
     transport = PinnedTransport("203.0.113.7")
 
-    class _RecordingPool:
-        def __init__(self):
+    class _RecordingPool(httpcore.AsyncConnectionPool):
+        def __init__(self) -> None:
+            # fake : pas de pool réelle
             self.requests = []
 
-        async def handle_async_request(self, req):
-            self.requests.append(req)
+        async def handle_async_request(self, request):
+            self.requests.append(request)
             raise httpcore.ConnectError("stop before the network")
 
         async def aclose(self):

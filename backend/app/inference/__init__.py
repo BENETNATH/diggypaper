@@ -551,6 +551,7 @@ async def make_inference_service(
     base_url = await get_setting(db, "llm_api_base_url")
     api_key = await get_setting(db, "llm_api_key")
     timeout = await get_inference_timeout(db)
+    assert base_url is not None  # défaut par variable d'env (settings/keys.py)
     extra_body: dict = {}
     raw_body = await get_setting(db, "llm_extra_body")
     if raw_body:

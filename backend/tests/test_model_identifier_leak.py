@@ -65,7 +65,11 @@ def _http(calls: list):
         return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": true}'}}]})
 
     real = httpx.AsyncClient
-    httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+
+    def mock_client(**kw):
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
     try:
         yield
     finally:
@@ -318,6 +322,8 @@ def _migration():
     found = sorted(versions.glob("0031_*.py"))
     assert len(found) == 1, "migration 0031 attendue"
     spec = importlib.util.spec_from_file_location("migration_0031", found[0])
+    assert spec is not None  # fichier trouvé plus haut
+    assert spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

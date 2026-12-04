@@ -13,6 +13,7 @@ import math
 import re
 import uuid
 from collections import Counter
+from collections.abc import Iterable
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,7 +56,9 @@ def _as_list(vec: object) -> list[float] | None:
     """Embedding as a Python float list (JSON on SQLite, numpy on pgvector)."""
     if vec is None:
         return None
-    return [float(x) for x in vec]  # type: ignore[union-attr]
+    if not isinstance(vec, Iterable):
+        raise TypeError(f"embedding not iterable: {type(vec).__name__}")
+    return [float(x) for x in vec]
 
 
 async def _project_sections(db: AsyncSession, project_id: uuid.UUID) -> list[dict]:

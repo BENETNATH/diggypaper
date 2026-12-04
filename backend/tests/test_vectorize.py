@@ -14,7 +14,7 @@ from app import embeddings as embeddings_mod
 from app.db.models import Article, Project, SectionEmbedding
 
 
-class FakeEmbedder:
+class FakeEmbedder(embeddings_mod.Embedder):
     """Deterministic bag-of-words embedder: same tokens → close vectors."""
 
     def __init__(self, name="fake-bow-v1", dim=16):

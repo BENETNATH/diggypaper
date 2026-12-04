@@ -116,6 +116,7 @@ def _bibtex_fields(body: str) -> dict[str, str]:
             value, i = body[i + 1 : j], j + 1
         else:
             m2 = _BIB_VALUE.match(body, i)
+            assert m2 is not None  # _BIB_VALUE ([^,\s]*) matche toujours (vide inclus)
             value, i = m2.group(0), m2.end()
         fields[name] = value
     return fields

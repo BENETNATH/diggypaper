@@ -117,7 +117,9 @@ def _model_rows(label: str, name: str | None, snap: dict | None) -> list[list]:
 def _import_source(job) -> str:
     """Database queried by an import; references / crate: mixed sources (Source column)."""
     if job.source:
-        return source_name(job.source)
+        name = source_name(job.source)
+        assert name is not None  # code truthy → nom du dictionnaire ou le code lui-même
+        return name
     return "per-article sources" if job.kind in ("references", "crate") else "not recorded"
 
 

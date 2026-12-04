@@ -3,7 +3,6 @@ l'invitateur au register, purge des invitations (anonymisation), rate limits, XF
 
 import io
 import zipfile
-from types import SimpleNamespace
 
 import pytest
 from conftest import LEGACY_FIELDS
@@ -313,11 +312,20 @@ async def test_register_external_model_rate_limited(client, admin_user, do_login
 
 
 def test_client_ip_is_last_xff_entry():
+    from starlette.requests import Request
+
     from app.api.deps import get_client_ip
 
-    req = SimpleNamespace(
-        headers={"x-forwarded-for": "6.6.6.6, 10.0.0.2"}, client=SimpleNamespace(host="x")
-    )
-    assert get_client_ip(req) == "10.0.0.2"
-    req.headers = {}
-    assert get_client_ip(req) == "x"
+    def _request(xff: str | None) -> Request:
+        headers = [("host", "testserver")]
+        if xff is not None:
+            headers.append(("x-forwarded-for", xff))
+        scope = {
+            "type": "http",
+            "headers": [(k.encode(), v.encode()) for k, v in headers],
+            "client": ("x", 80),
+        }
+        return Request(scope)
+
+    assert get_client_ip(_request("6.6.6.6, 10.0.0.2")) == "10.0.0.2"
+    assert get_client_ip(_request(None)) == "x"

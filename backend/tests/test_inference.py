@@ -680,6 +680,7 @@ async def test_model_snapshot_ollama_reads_digest_and_details_from_api_tags():
     paths, client = _tags_client()
     svc = OpenAICompatibleService("http://llm.test/v1", http=client, native_ollama=True)
     snap = await model_snapshot(_model("OLLAMA", "qwen3:4b", "Qwen"), svc)
+    assert snap is not None  # snapshot présent (modèle identifié)
     assert paths == ["/api/tags"]
     assert snap["name"] == "Qwen" and snap["backend"] == "OLLAMA"
     assert snap["identifier"] == "qwen3:4b" and snap["version"] == DIGEST
@@ -695,6 +696,7 @@ async def test_model_snapshot_ollama_matches_implicit_latest_tag():
     _, client = _tags_client()
     svc = OpenAICompatibleService("http://llm.test/v1", http=client, native_ollama=True)
     snap = await model_snapshot(_model("OLLAMA", "qwen3"), svc)
+    assert snap is not None  # snapshot présent (modèle identifié)
     assert snap["version"] == "f" * 64
 
 
@@ -716,6 +718,7 @@ async def test_model_snapshot_never_raises(response, exc):
     _, client = _tags_client(response, exc)
     svc = OpenAICompatibleService("http://llm.test/v1", http=client, native_ollama=True)
     snap = await model_snapshot(_model("OLLAMA", "qwen3:4b"), svc)
+    assert snap is not None  # snapshot présent (modèle identifié)
     assert snap["identifier"] == "qwen3:4b" and snap["version"] is None
 
 
@@ -728,9 +731,12 @@ async def test_model_snapshot_without_http_service_is_best_effort():
             return {}
 
     snap = await model_snapshot(_model("OLLAMA", "qwen3:4b"), Fake())
+
+    assert snap is not None  # snapshot présent (modèle identifié)
     assert snap["identifier"] == "qwen3:4b" and snap["version"] is None
     # model absent from the registry: the job name serves as identifier (like infer_with)
     snap = await model_snapshot(None, Fake(), name="Kev-4B")
+    assert snap is not None  # snapshot présent (modèle identifié)
     assert snap["name"] == "Kev-4B" and snap["identifier"] == "Kev-4B"
     assert await model_snapshot(None, Fake()) is None
 
@@ -744,6 +750,7 @@ async def test_model_snapshot_openai_api_hides_url_secrets_and_makes_no_call():
     svc = OpenAICompatibleService("http://llm.test/v1", http=client, native_ollama=True)
     ident = "https://alice:pw-SECRET@api.x.test:8443/v1/proxy?key=SECRET-Q#gpt-4o"
     snap = await model_snapshot(_model("OPENAI_API", ident, "GPT"), svc)
+    assert snap is not None  # snapshot présent (modèle identifié)
     assert paths == []
     assert snap["backend"] == "OPENAI_API" and snap["identifier"] == "gpt-4o"
     assert snap["endpoint"] == "https://api.x.test:8443" and snap["version"] is None
@@ -842,6 +849,7 @@ async def test_model_snapshot_failure_log_hides_url_and_secrets(caplog):
     svc = OpenAICompatibleService("http://u:SECRET@llm.test/v1", http=client, native_ollama=True)
     with caplog.at_level(logging.DEBUG):
         snap = await model_snapshot(_model("OLLAMA", "qwen3:4b"), svc)
+        assert snap is not None  # snapshot présent (modèle identifié)
     assert snap["version"] is None
     assert "model_snapshot" in caplog.text  # the warning is actually emitted
     assert "SECRET" not in caplog.text and "llm.test" not in caplog.text

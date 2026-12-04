@@ -56,7 +56,8 @@ def test_triage_spec():
     # no criterion -> None
     assert prisma.triage_spec(fields[1:], None) is None
     # NULL text_sections = ["methods"] (fulltext exclusion, same numbers as today)
-    assert prisma.triage_spec(fields, None)["text_sections"] == ["methods"]
+    spec = prisma.triage_spec(fields, None)
+    assert spec is not None and spec["text_sections"] == ["methods"]
 
 
 def test_prisma_counts_triage_exclusion():

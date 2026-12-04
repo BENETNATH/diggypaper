@@ -116,6 +116,8 @@ async def _project_status(engine, project_id) -> ProjectStatus:
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with factory() as session:
         project = await session.get(Project, project_id)
+        assert project is not None  # créé par le test
+        assert project.status is not None  # server_default DRAFT
         return project.status
 
 
@@ -302,6 +304,7 @@ async def test_import_processing_project_raises(engine):
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with factory() as session:
         project = await session.get(Project, project.id)
+        assert project is not None  # créé par le test
         project.status = ProjectStatus.PROCESSING
         await session.commit()
     handler = _ncbi_handler(["111"])
@@ -318,6 +321,7 @@ async def test_import_completes_frozen_project(engine):
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with factory() as session:
         project = await session.get(Project, project.id)
+        assert project is not None  # créé par le test
         project.status = ProjectStatus.FROZEN
         await session.commit()
     handler = _ncbi_handler(["111"])
@@ -337,6 +341,7 @@ async def test_reimport_no_duplicates(engine):
     # the project is FROZEN → set it back to DRAFT to re-import
     async with factory() as session:
         project = await session.get(Project, project.id)
+        assert project is not None  # créé par le test
         project.status = ProjectStatus.DRAFT
         await session.commit()
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
@@ -377,6 +382,7 @@ async def test_truncation_count_over_10000(engine):
         "truncated": True,
     }
     jobs = await _jobs_for(engine, project.id)
+    assert jobs[0].result_json is not None  # job terminé (result écrit)
     assert jobs[0].result_json["truncated"] is True
 
 
@@ -476,6 +482,7 @@ def test_import_pubmed_task_wrapper_passes_dates():
             "truncated": False,
         }
         import_pubmed_task("proj-id", "q", date_from=date(2024, 1, 1), date_to=date(2024, 6, 30))
+    assert mock_core.await_args is not None  # tâche appelée (vérifié ci-dessus)
     assert mock_core.await_args.kwargs["date_from"] == date(2024, 1, 1)
     assert mock_core.await_args.kwargs["date_to"] == date(2024, 6, 30)
 
@@ -593,6 +600,7 @@ async def test_import_creates_own_engine(tmp_path, monkeypatch):
     async with factory2() as session:
         articles = list((await session.execute(select(Article))).scalars().all())
         project = await session.get(Project, project_id)
+        assert project is not None  # créé par le test
     await eng2.dispose()
     assert [a.pmid for a in articles] == ["111"]
     assert project.status == ProjectStatus.FROZEN
@@ -651,6 +659,7 @@ def test_import_pubmed_task_wrapper_calls_core():
         }
         result = import_pubmed_task("proj-id", "query")
     assert mock_core.await_count == 1
+    assert mock_core.await_args is not None  # await_count == 1
     args, kwargs = mock_core.await_args
     assert args == ("proj-id", "query")
     assert "job_id" in kwargs
@@ -673,13 +682,15 @@ async def test_pmc_stub_body_is_not_kept_as_fulltext(engine, monkeypatch):
         return None, notice
 
     monkeypatch.setattr(tasks, "fetch_fulltext", stub)
+    client = httpx.AsyncClient()  # non utilisé : fetch_fulltext est stubbé
     project = await _make_project(engine)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with factory() as session:
         inserted, has_text = await tasks._insert_article(
-            session, project.id, {"pmid": "9", "pmcid": "PMC9", "title": "t"}, None
+            session, project.id, {"pmid": "9", "pmcid": "PMC9", "title": "t"}, client
         )
         await session.commit()
+    await client.aclose()
     assert inserted and not has_text
     (art,) = await _articles_for(engine, project.id)
     assert not art.sections and art.fulltext_source is None
@@ -702,12 +713,14 @@ async def test_pmc_license_notice_sets_fulltext_note(engine, monkeypatch):
         return None, notice
 
     monkeypatch.setattr(tasks, "fetch_fulltext", stub)
+    client = httpx.AsyncClient()  # non utilisé : fetch_fulltext est stubbé
     project = await _make_project(engine)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with factory() as session:
         await tasks._insert_article(
-            session, project.id, {"pmid": "7", "pmcid": "PMC7", "title": "t"}, None
+            session, project.id, {"pmid": "7", "pmcid": "PMC7", "title": "t"}, client
         )
         await session.commit()
+    await client.aclose()
     (art,) = await _articles_for(engine, project.id)
     assert not art.sections and art.fulltext_note == "preprint_not_archived"

@@ -168,7 +168,7 @@ async def check_query(query: str, api_key: str | None, seeds: list[dict], http: 
     ``recall`` (if expected articles are given): {total, found, missing} — the
     expected articles the query retrieves, and the ones it misses.
     """
-    out = {"too_long": len(query) > MAX_QUERY}
+    out: dict[str, bool | dict] = {"too_long": len(query) > MAX_QUERY}
     out |= await explain_query(query, api_key, http)
     if seeds:
         pmids = {s["pmid"] for s in seeds if s["pmid"]}

@@ -64,7 +64,9 @@ async def _purge(session: AsyncSession, directory: Path) -> None:
     await session.commit()
 
 
-async def _notify(session: AsyncSession, job: ExportJob, project: Project, ok: bool, stats: dict):
+async def _notify(
+    session: AsyncSession, job: ExportJob, project: Project | ScopedProject, ok: bool, stats: dict
+):
     """Email to the requester, in their language (best-effort: never blocking)."""
     try:
         user = await session.get(User, job.user_id) if job.user_id else None
@@ -91,7 +93,9 @@ async def _notify(session: AsyncSession, job: ExportJob, project: Project, ok: b
 
 
 async def _run_export(
-    export_job_id: str, session_factory=None, directory: str | None = None
+    export_job_id: str,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    directory: str | None = None,
 ) -> dict:
     from app.api.v1.export import export_dir, write_crate
 
@@ -109,6 +113,7 @@ async def _run_export(
             if job.status in ("COMPLETED", "FAILED", "RUNNING"):
                 return {}  # task redelivered: already closed or already in flight
             project = await session.get(Project, job.project_id)
+            assert project is not None  # FK job.project_id
             scope = await get_search(session, project, job.search_id)
             project = ScopedProject(project, scope)
             user = await session.get(User, job.user_id) if job.user_id else None
@@ -125,8 +130,10 @@ async def _run_export(
                 await _purge(session, out_dir)
                 start = time.monotonic()
 
+                job_ref: ExportJob = job  # capture : le narrowing ne propage pas dans le closure
+
                 async def progress(done: int, total: int) -> None:
-                    job.result_json = {"done": done, "total": total}
+                    job_ref.result_json = {"done": done, "total": total}
                     await session.commit()
 
                 tmp = out_dir / f"{filename}.part"
@@ -147,12 +154,14 @@ async def _run_export(
                 await session.rollback()
                 logger.exception("export failed (job %s)", job.id)
                 job = await session.get(ExportJob, job.id)
+                assert job is not None  # même job (PK valide)
                 job.status, job.error = "FAILED", type(exc).__name__
                 job.completed_at = datetime.now(UTC)
                 await session.commit()
                 (out_dir / f"{filename}.part").unlink(missing_ok=True)
                 await _notify(session, job, project, False, {})
                 raise
+            assert job.result_json is not None  # assigné avant commit
             await _notify(session, job, project, True, job.result_json)
             return job.result_json
     finally:

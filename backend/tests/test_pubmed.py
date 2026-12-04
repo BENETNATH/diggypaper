@@ -512,10 +512,11 @@ async def test_fetch_all_pmids_splits_queries_over_the_ncbi_window(monkeypatch):
 
     monkeypatch.setattr(pubmed, "search_volume", volume)
     monkeypatch.setattr(pubmed, "fetch_pmids", pmids)
-    got = await fetch_all_pmids("sleep", None, None, count=40, limit=10**9)
+    client = httpx.AsyncClient()  # non utilisé : fetch_pmids est stubbé
+    got = await fetch_all_pmids("sleep", None, client, count=40, limit=10**9)
     assert sorted(got) == sorted(records) and len(set(got)) == 40  # tous, sans doublon
     assert got[0] == "1039"  # most recent first
-    capped = await fetch_all_pmids("sleep", None, None, count=40, limit=12)
+    capped = await fetch_all_pmids("sleep", None, client, count=40, limit=12)
     assert len(capped) == 12 and capped[0] == "1039"  # configurable cap: keep the recent ones
 
 
@@ -548,10 +549,11 @@ async def test_fetch_all_pmids_bisection_uses_user_date_bounds(monkeypatch):
 
     monkeypatch.setattr(pubmed, "search_volume", volume)
     monkeypatch.setattr(pubmed, "fetch_pmids", pmids)
+    client = httpx.AsyncClient()  # non utilisé : fetch_pmids est stubbé
     got = await fetch_all_pmids(
         "q",
         None,
-        None,
+        client,
         count=10,
         limit=10**9,
         date_from=date(2021, 1, 5),
@@ -600,7 +602,8 @@ async def test_fetch_all_pmids_only_date_from_keeps_default_hi(monkeypatch):
 
     monkeypatch.setattr(pubmed, "search_volume", volume)
     monkeypatch.setattr(pubmed, "fetch_pmids", pmids)
-    got = await fetch_all_pmids("q", None, None, count=6, limit=10**9, date_from=date(2021, 1, 5))
+    client = httpx.AsyncClient()  # non utilisé : fetch_pmids est stubbé
+    got = await fetch_all_pmids("q", None, client, count=6, limit=10**9, date_from=date(2021, 1, 5))
     assert len(got) == 6
     assert '"2021/01/05"[dp]' in terms[0]
     lo, hi = (
@@ -638,7 +641,8 @@ async def test_fetch_all_pmids_only_date_to_keeps_default_lo(monkeypatch):
 
     monkeypatch.setattr(pubmed, "search_volume", volume)
     monkeypatch.setattr(pubmed, "fetch_pmids", pmids)
-    got = await fetch_all_pmids("q", None, None, count=6, limit=10**9, date_to=date(2021, 1, 20))
+    client = httpx.AsyncClient()  # non utilisé : fetch_pmids est stubbé
+    got = await fetch_all_pmids("q", None, client, count=6, limit=10**9, date_to=date(2021, 1, 20))
     assert len(got) == 6
     lo, hi = (
         date.fromisoformat(x.replace("/", "-"))
@@ -673,10 +677,11 @@ async def test_fetch_all_pmids_user_dates_cap_keeps_most_recent(monkeypatch):
 
     monkeypatch.setattr(pubmed, "search_volume", volume)
     monkeypatch.setattr(pubmed, "fetch_pmids", pmids)
+    client = httpx.AsyncClient()  # non utilisé : fetch_pmids est stubbé
     got = await fetch_all_pmids(
         "sleep",
         None,
-        None,
+        client,
         count=30,
         limit=12,
         date_from=date(2021, 1, 1),
@@ -713,7 +718,8 @@ async def test_fetch_all_pmids_no_dates_unchanged_bounds(monkeypatch):
 
     monkeypatch.setattr(pubmed, "search_volume", volume)
     monkeypatch.setattr(pubmed, "fetch_pmids", pmids)
-    got = await fetch_all_pmids("sleep", None, None, count=40, limit=10**9)
+    client = httpx.AsyncClient()  # non utilisé : fetch_pmids est stubbé
+    got = await fetch_all_pmids("sleep", None, client, count=40, limit=10**9)
     assert sorted(got) == sorted(records) and len(set(got)) == 40  # everything is retrieved
     lo, hi = (
         date.fromisoformat(x.replace("/", "-"))
@@ -737,10 +743,11 @@ async def test_fetch_all_pmids_shortcut_with_dates_single_bounded_esearch(monkey
         return ["a", "b", "c"]
 
     monkeypatch.setattr(pubmed, "fetch_pmids", pmids)
+    client = httpx.AsyncClient()  # non utilisé : fetch_pmids est stubbé
     got = await fetch_all_pmids(
         "q",
         None,
-        None,
+        client,
         count=40,
         limit=10**9,
         date_from=date(2024, 3, 1),
@@ -769,10 +776,11 @@ async def test_fetch_all_pmids_shortcut_query_with_dp_still_bounded(monkeypatch)
         return ["1"]
 
     monkeypatch.setattr(pubmed, "fetch_pmids", pmids)
+    client = httpx.AsyncClient()  # non utilisé : fetch_pmids est stubbé
     got = await fetch_all_pmids(
         query,
         None,
-        None,
+        client,
         count=5,
         limit=10**9,
         date_from=date(2020, 3, 1),
@@ -822,10 +830,11 @@ async def test_fetch_all_pmids_bisection_query_with_dp_keeps_leaf_subrange(monke
 
     monkeypatch.setattr(pubmed, "search_volume", volume)
     monkeypatch.setattr(pubmed, "fetch_pmids", pmids)
+    client = httpx.AsyncClient()  # non utilisé : fetch_pmids est stubbé
     got = await fetch_all_pmids(
         query,
         None,
-        None,
+        client,
         count=8,
         limit=10**9,
         date_from=date(2021, 1, 5),

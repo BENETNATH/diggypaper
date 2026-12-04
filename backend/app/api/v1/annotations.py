@@ -72,6 +72,7 @@ async def _scope(
     """Requested search (default the initial search) or None when the project has no
     analysis (corpus mode, spec 2026-11-20-fiche-article-corpus R1)."""
     project = await db.get(Project, project_id)
+    assert project is not None  # _require_project_member (404) avant chaque appel
     return await resolve_search(db, project, search_id)
 
 
@@ -283,6 +284,8 @@ async def match_fulltext_pdf(
     if len(scores) > 1 and scores[1][0] >= scores[0][0] - 0.05:
         raise HTTPException(status_code=409, detail="ambiguous")
     article = await db.get(Article, scores[0][1])
+    if article is None:  # disparu entre la mesure et l'upload (course)
+        raise HTTPException(status_code=404, detail="Article not found")
     await apply_uploaded_pdf(db, article, sections, data)
     await db.commit()
     return {
@@ -449,8 +452,14 @@ async def get_annotation(
     return {
         "decision_json": ann.decision_json,
         "notes": ann.notes,
-        **review_payload(ann, reviewer),
+        **_review(ann, reviewer),
     }
+
+
+def _review(ann: HumanAnnotation, user: User | None) -> dict:
+    payload = review_payload(ann, user)
+    assert payload is not None  # ann non-None (caller vérifie)
+    return payload
 
 
 def _review_status(decision: dict, prediction: ArticlePrediction | None) -> str:
@@ -538,5 +547,5 @@ async def create_annotation(
         "decision_json": ann.decision_json,
         "notes": ann.notes,
         "created_at": ann.created_at.isoformat() if ann.created_at else None,
-        **review_payload(ann, user),
+        **_review(ann, user),
     }

@@ -10,6 +10,8 @@ from __future__ import annotations
 import ipaddress
 import socket
 import uuid
+from collections.abc import AsyncIterable
+from typing import cast
 from urllib.parse import urlsplit
 
 import httpcore
@@ -95,7 +97,13 @@ class _PinnedBackend(httpcore.AsyncNetworkBackend):
     def __init__(self, pinned_ip: str, inner: httpcore.AsyncNetworkBackend | None = None) -> None:
         super().__init__()
         self._pinned_ip = pinned_ip
-        self._inner = inner if inner is not None else httpcore.AnyIOBackend()
+        # ``httpcore.AnyIOBackend`` est un placeholder vide dans ``httpcore/__init__``
+        # (ty l'y résout) ; en runtime c'est bien un AsyncNetworkBackend (httpcore 1.0.9).
+        self._inner: httpcore.AsyncNetworkBackend = (
+            inner
+            if inner is not None
+            else cast(httpcore.AsyncNetworkBackend, httpcore.AnyIOBackend())
+        )
 
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         return await self._inner.connect_tcp(
@@ -147,10 +155,12 @@ class PinnedTransport(httpx.AsyncBaseTransport):
         )
         with map_httpcore_exceptions():
             resp = await self._pool.handle_async_request(req)
+        stream = resp.stream
+        assert isinstance(stream, AsyncIterable)  # pool async httpcore
         return httpx.Response(
             status_code=resp.status,
             headers=resp.headers,
-            stream=AsyncResponseStream(resp.stream),
+            stream=AsyncResponseStream(stream),
             extensions=resp.extensions,
         )
 
@@ -158,7 +168,7 @@ class PinnedTransport(httpx.AsyncBaseTransport):
         await self._pool.aclose()
 
 
-def pinned_client(timeout: float, pinned_ip: str | None) -> httpx.AsyncClient:
+def pinned_client(timeout: httpx.Timeout | float, pinned_ip: str | None) -> httpx.AsyncClient:
     """A default client — or one pinned to the validated IP (SSRF-safe download)."""
     if pinned_ip is not None:
         return httpx.AsyncClient(timeout=timeout, transport=PinnedTransport(pinned_ip))

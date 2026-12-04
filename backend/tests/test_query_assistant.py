@@ -77,7 +77,11 @@ async def test_check_query_too_long_at_20001(monkeypatch):
         return {"count": 1, "translation": query, "not_found": []}
 
     monkeypatch.setattr(qa, "explain_query", fake_explain)
-    out = await qa.check_query("a" * 20001, None, [], None)
+    client = httpx.AsyncClient()  # non utilisé : explain_query est stubbé
+    try:
+        out = await qa.check_query("a" * 20001, None, [], client)
+    finally:
+        await client.aclose()
     assert out["too_long"] is True
 
 

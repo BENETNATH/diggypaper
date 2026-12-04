@@ -80,6 +80,7 @@ async def _get_with_retry(
             continue
         _raise_for_status(resp)
         return resp
+    raise OpenAlexError("timeout")  # inatteignable : chaque itération retourne ou lève
 
 
 def _bounds_filter(bornes: DateBounds) -> str | None:

@@ -328,7 +328,7 @@ async def update_me(
     if payload.full_name is not None:
         user.full_name = payload.full_name.strip() or None
     if payload.language_preference is not None:
-        user.language_preference = payload.language_preference
+        user.language_preference = LanguageCode(payload.language_preference)
     await db.commit()
     return UserOut.model_validate(user)
 

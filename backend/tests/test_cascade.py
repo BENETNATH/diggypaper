@@ -14,11 +14,12 @@ from app.db.models import (
     ProjectStatus,
     PromptTemplate,
 )
+from app.inference import OpenAICompatibleService
 from app.searches import ensure_default_search
 from app.tasks.inference import _run_inference
 
 
-class FakeChat:
+class FakeChat(OpenAICompatibleService):
     """Stage 1 ("small:1b") rejects the "low" article; stage 2 accepts."""
 
     def __init__(self):

@@ -140,7 +140,7 @@ async def test_doi_duplicate_other_identity_linked_fills_and_fulltext(engine):
     assert result["imported"] == 1 and result["failed"] == 0
     assert result["duplicates_doi"] == 1
     arts = await _articles(engine, project.id)
-    assert sorted(a.pmid for a in arts) == ["111", "222"]
+    assert sorted(a.pmid for a in arts if a.pmid is not None) == ["111", "222"]
     existing = next(a for a in arts if a.pmid == "111")
     assert (existing.title, existing.origin, existing.doi) == (
         "Existing",

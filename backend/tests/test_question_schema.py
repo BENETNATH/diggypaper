@@ -15,6 +15,14 @@ from app.schema import (
 from app.searches import ensure_default_search
 from tests.test_gold_api import _make_project_with_article
 
+
+def _coerced(fields, prediction) -> dict:
+    """coerce_prediction avec le narrowing dict (entrée dict → sortie dict)."""
+    p = coerce_prediction(fields, prediction)
+    assert p is not None
+    return p
+
+
 FIELDS = [
     {"key": "design", "label": "Design", "type": "choice", "options": ["RCT", "COHORT"]},
     {"key": "blinded", "label": "Blinded", "type": "boolean"},
@@ -116,6 +124,7 @@ def test_coerce_prediction_multichoice_whitespace():
     p = coerce_prediction(
         fields, {"reasons": ["no interaction of organs", "Lack of Immune System"]}
     )
+    assert p is not None  # entrée dict → sortie dict
     assert p["reasons"] == ["no  interaction of organs", "lack of immune system"]
 
 
@@ -280,13 +289,13 @@ def test_coerce_prediction_integer():
     """R3: int / float entier / chaîne numérique → int ; bool et tout le reste
     passent tels quels (invalidité visible, jamais d'effacement)."""
     it = [{"key": "days", "type": "integer"}]
-    assert coerce_prediction(it, {"days": 5})["days"] == 5
-    assert coerce_prediction(it, {"days": 5.0})["days"] == 5
-    assert coerce_prediction(it, {"days": "5"})["days"] == 5
-    assert coerce_prediction(it, {"days": "-7"})["days"] == -7
-    assert coerce_prediction(it, {"days": True})["days"] is True
-    assert coerce_prediction(it, {"days": 5.5})["days"] == 5.5
-    assert coerce_prediction(it, {"days": "abc"})["days"] == "abc"
+    assert _coerced(it, {"days": 5})["days"] == 5
+    assert _coerced(it, {"days": 5.0})["days"] == 5
+    assert _coerced(it, {"days": "5"})["days"] == 5
+    assert _coerced(it, {"days": "-7"})["days"] == -7
+    assert _coerced(it, {"days": True})["days"] is True
+    assert _coerced(it, {"days": 5.5})["days"] == 5.5
+    assert _coerced(it, {"days": "abc"})["days"] == "abc"
     assert coerce_prediction(it, {}) == {}
 
 
@@ -294,13 +303,13 @@ def test_coerce_prediction_multichoice():
     """R3: insensible à la casse → orthographe de l'option ; hallucination
     conservée ; doublons dédoublonnés ; chaîne option unique → [option]."""
     mc = [{"key": "model", "type": "multichoice", "options": ["RAT", "RABBIT"]}]
-    assert coerce_prediction(mc, {"model": ["rat", "Rabbit"]})["model"] == ["RAT", "RABBIT"]
-    assert coerce_prediction(mc, {"model": ["RAT", "MOUSE"]})["model"] == ["RAT", "MOUSE"]
-    assert coerce_prediction(mc, {"model": ["RAT", "rat"]})["model"] == ["RAT"]
-    assert coerce_prediction(mc, {"model": "RAT"})["model"] == ["RAT"]
-    assert coerce_prediction(mc, {"model": "rabbit"})["model"] == ["RABBIT"]
-    assert coerce_prediction(mc, {"model": "nope"})["model"] == "nope"
-    assert coerce_prediction(mc, {"model": []})["model"] == []
+    assert _coerced(mc, {"model": ["rat", "Rabbit"]})["model"] == ["RAT", "RABBIT"]
+    assert _coerced(mc, {"model": ["RAT", "MOUSE"]})["model"] == ["RAT", "MOUSE"]
+    assert _coerced(mc, {"model": ["RAT", "rat"]})["model"] == ["RAT"]
+    assert _coerced(mc, {"model": "RAT"})["model"] == ["RAT"]
+    assert _coerced(mc, {"model": "rabbit"})["model"] == ["RABBIT"]
+    assert _coerced(mc, {"model": "nope"})["model"] == "nope"
+    assert _coerced(mc, {"model": []})["model"] == []
 
 
 def test_coerce_prediction_untouched_types():

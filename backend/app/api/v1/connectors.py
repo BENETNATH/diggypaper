@@ -110,6 +110,7 @@ async def import_connector(
 @router.post(
     "/projects/{project_id}/import-connector/{code}/batch",
     status_code=202,
+    response_model=None,
     dependencies=[Depends(rate_limit_user("import_connector", 5))],
 )
 async def import_connector_batch(
@@ -118,7 +119,7 @@ async def import_connector_batch(
     db: DbDep,
     user: UserDep,
     files: list[UploadFile] = File(default=[]),  # noqa: B008 — FastAPI marker
-) -> dict:
+) -> JSONResponse | dict:
     """Multipart batch (spec 2026-12-03-batch): field ``files``, 1..50 CSVs.
 
     One lot = one ImportJob (R3); the worker imports the files in list order

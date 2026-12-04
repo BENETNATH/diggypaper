@@ -191,8 +191,9 @@ class PullRequest(BaseModel):
 
 async def _ollama_base(db: AsyncSession) -> str:
     """Ollama root URL = llm_api_base_url without the /v1 suffix."""
-    base = (await get_setting(db, "llm_api_base_url")).rstrip("/")
-    return base.removesuffix("/v1")
+    base = await get_setting(db, "llm_api_base_url")
+    assert base is not None  # défaut par variable d'env (settings/keys.py)
+    return base.rstrip("/").removesuffix("/v1")
 
 
 async def _require_ollama(db: AsyncSession) -> str:
@@ -532,6 +533,7 @@ async def _model_busy(m: ModelRegistry) -> bool:
     r = _redis()
     try:
         # OPENAI_API: the busy state is per KEY (spec 2026-12-01), not per model
+        assert m.backend_type is not None  # server_default OLLAMA
         return await r.get(model_lock_key(m.backend_type, model_lock_identifier(m))) is not None
     except (RedisError, OSError):
         logger.warning("model test: unreadable lock %s (Redis)", m.name)

@@ -24,7 +24,11 @@ from app.db.models import (
 def _http(handler):
     """Mock of the global httpx transport (deletion tests pattern)."""
     real = httpx.AsyncClient
-    httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+
+    def mock_client(**kw):
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
     try:
         yield
     finally:
@@ -170,7 +174,11 @@ async def test_delete_model_admin(client, session, admin_user, do_login):
         await client.post("/api/v1/models", json={"name": "Kev-4B", "model_identifier": "x"})
     ).json()["id"]
     real = httpx.AsyncClient
-    httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+
+    def mock_client(**kw):
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
     try:
         resp = await client.delete(f"/api/v1/models/{mid}")
     finally:
@@ -196,7 +204,11 @@ async def test_delete_ollama_model_calls_ollama_delete_then_removes_row(
         await client.post("/api/v1/models", json={"name": "Q", "model_identifier": "qwen3:4b"})
     ).json()["id"]
     real = httpx.AsyncClient
-    httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+
+    def mock_client(**kw):
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
     try:
         resp = await client.delete(f"/api/v1/models/{mid}")
     finally:
@@ -219,7 +231,11 @@ async def test_delete_ollama_model_missing_on_ollama_still_removes_row(
         await client.post("/api/v1/models", json={"name": "Q", "model_identifier": "qwen3:4b"})
     ).json()["id"]
     real = httpx.AsyncClient
-    httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+
+    def mock_client(**kw):
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
     try:
         resp = await client.delete(f"/api/v1/models/{mid}")
     finally:
@@ -239,7 +255,11 @@ async def test_delete_ollama_model_ollama_http_error_502_keeps_row(
         await client.post("/api/v1/models", json={"name": "Q", "model_identifier": "qwen3:4b"})
     ).json()["id"]
     real = httpx.AsyncClient
-    httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+
+    def mock_client(**kw):
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
     try:
         resp = await client.delete(f"/api/v1/models/{mid}")
     finally:
@@ -261,7 +281,11 @@ async def test_delete_ollama_model_network_error_502_keeps_row(
         await client.post("/api/v1/models", json={"name": "Q", "model_identifier": "qwen3:4b"})
     ).json()["id"]
     real = httpx.AsyncClient
-    httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+
+    def mock_client(**kw):
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
     try:
         resp = await client.delete(f"/api/v1/models/{mid}")
     finally:
@@ -286,7 +310,11 @@ async def test_delete_ollama_model_no_call_for_openai_api_backend(
         )
     ).json()["id"]
     real = httpx.AsyncClient
-    httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+
+    def mock_client(**kw):
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
     try:
         resp = await client.delete(f"/api/v1/models/{mid}")
     finally:
@@ -314,7 +342,11 @@ async def test_delete_ollama_model_forbidden_before_ollama_call(
         .id
     )
     real = httpx.AsyncClient
-    httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+
+    def mock_client(**kw):
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
     try:
         resp = await client.delete(f"/api/v1/models/{row}")
     finally:
@@ -456,7 +488,11 @@ async def test_infer_with_uses_model_url_and_key():
     default = OpenAICompatibleService("http://unused/v1")
     # the service created by infer_with has no injected client: patch the global transport
     real = httpx.AsyncClient
-    httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+
+    def mock_client(**kw):
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
     try:
         assert await infer_with(m, default, "s", "u") == {"a": 1}
     finally:

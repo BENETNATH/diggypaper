@@ -7,6 +7,7 @@ import uuid
 import httpx
 import pytest
 from celery.exceptions import MaxRetriesExceededError, Retry
+from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -21,17 +22,18 @@ from app.db.models import (
     ProjectStatus,
     PromptTemplate,
 )
-from app.inference import InferenceError
+from app.inference import InferenceError, OpenAICompatibleService
 from app.searches import ensure_default_search
 from app.settings.service import set_setting
 from app.tasks import inference as inference_task_module
 from app.tasks.inference import ModelBusy, _release_lock, _run_inference, _triage, inference_task
 
 
-class FakeInference:
+class FakeInference(OpenAICompatibleService):
     """Mocked inference: returns a fixed prediction (confidence configurable)."""
 
-    def __init__(self, confidence: float = 0.9):
+    # ``str`` = confiance non numérique (le test vérifie le triage d'une sortie invalide)
+    def __init__(self, confidence: float | str = 0.9):
         self._confidence = confidence
         self.calls = 0
         self.warmups = 0
@@ -161,7 +163,7 @@ async def test_run_inference_error_marks_article(engine, session, fake_redis):
 
     # Warm-up first (prompt contains '{"ok": true}'), then article 1 raises
     # invalid_json (per-article ERROR), article 2 is fine (AUTO_ACCEPTED).
-    class BadFirstInference:
+    class BadFirstInference(FakeInference):
         def __init__(self):
             self.i = 0
 
@@ -219,7 +221,7 @@ async def test_run_inference_triage_mixed(engine, session, fake_redis):
     # 3 articles, confiances 0.9 / 0.1 / 0.5 → 1 accepted, 1 rejected, 1 review
     confidences = [0.9, 0.1, 0.5]
 
-    class SeqInference:
+    class SeqInference(FakeInference):
         def __init__(self):
             self.i = 0
 
@@ -299,7 +301,7 @@ async def test_run_inference_failure_marks_failed(engine, session, fake_redis):
     await session.commit()
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-    class FailInference:
+    class FailInference(FakeInference):
         async def infer(self, model, system_prompt, user_prompt) -> dict:
             raise RuntimeError("LLM down")
 
@@ -616,6 +618,7 @@ async def test_lock_busy_retries_task_countdown_30(monkeypatch):
     with pytest.raises(Retry) as exc_info:
         await asyncio.to_thread(_invoke)
     assert exc_info.value.when == 30  # countdown
+    assert exc_info.value.sig is not None  # Retry relancé avec un countdown
     assert exc_info.value.sig.options["countdown"] == 30
     assert task.override_max_retries == inference_task_module._MODEL_BUSY_MAX_RETRIES
 
@@ -662,6 +665,7 @@ async def test_lock_busy_exhausted_retries_fails_job(engine, session, monkeypatc
         await asyncio.to_thread(_invoke)
     await session.refresh(job)
     assert job.status == InferenceJobStatus.FAILED
+    assert job.error is not None  # message lisible de l'échec
     assert "model busy" in job.error and "waiting_model" in job.error
     assert job.completed_at is not None
 
@@ -983,24 +987,29 @@ async def test_lock_renewed_before_each_model_call(engine, session, fake_redis):
     )
 
 
-class DownRedis:
+class DownRedis(Redis):
     """Unreachable Redis: SET in error (message with internal host:port)."""
+
+    def __init__(self) -> None:
+        # fake: pas de connexion réelle (le Redis.__init__ ferait)
+        pass
 
     async def set(self, *args, **kwargs):
         from redis.exceptions import ConnectionError as RedisConnectionError
 
         raise RedisConnectionError("Error 111 connecting to redis:6379")
 
-    async def get(self, key):
+    # *args/**kwargs : signatures compatibles avec Redis (ty vérifie les overrides)
+    async def get(self, *args, **kwargs):
         return None
 
-    async def delete(self, key):
+    async def delete(self, *args, **kwargs):
         return 0
 
-    async def expire(self, key, seconds):
+    async def expire(self, *args, **kwargs):
         return False
 
-    async def aclose(self):
+    async def aclose(self, close_connection_pool: bool | None = None):
         pass
 
 
@@ -1181,7 +1190,9 @@ async def test_running_commit_failure_marks_job_failed(engine, session, fake_red
     session.add(ModelRegistry(name="Kev-4B", model_identifier="x", backend_type="OLLAMA"))
     await session.commit()
     job = await _job(session, project, prompt, "Kev-4B")
-    factory = async_sessionmaker(engine, class_=BoomSession, expire_on_commit=False)
+    factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
+        engine, class_=BoomSession, expire_on_commit=False
+    )
     with pytest.raises(RuntimeError, match="db down"):
         await _run_inference(
             str(job.id), session_factory=factory, inference=FakeInference(), redis=fake_redis
@@ -1587,6 +1598,7 @@ async def test_injected_fake_service_records_identifier_without_version(
     )
     assert result["processed"] == 1
     await session.refresh(job)
+    assert job.model_info is not None  # assigné au démarrage du run (snapshot)
     assert job.model_info["main"]["identifier"] == "kef/kev-4b"
     assert job.model_info["main"]["version"] is None
     pred = (await session.execute(select(ArticlePrediction))).scalars().one()
@@ -1712,6 +1724,7 @@ async def test_multi_article_non_ollama_versions_per_prediction_job_keeps_first(
     )
     assert sorted(p.model_version or "" for p in preds) == ["", "v2", "v3"]
     await session.refresh(job)
+    assert job.model_info is not None  # assigné au démarrage du run (snapshot)
     assert job.model_info["main"]["version"] == "v2"
 
 

@@ -7,6 +7,7 @@ broker.
 """
 
 import os
+import uuid
 
 from celery import Celery
 from celery.schedules import crontab
@@ -127,9 +128,9 @@ async def _mark_interrupted(engine=None, queues=None) -> int:
         async with async_sessionmaker(engine, class_=AsyncSession)() as s:
             now = datetime.now(UTC)
             n = 0
-            failed_projects: list = []
+            failed_projects: list[uuid.UUID | None] = []
             if kinds:
-                failed_projects = (
+                failed_projects = list(
                     (
                         await s.execute(
                             update(ImportJob)
@@ -150,19 +151,19 @@ async def _mark_interrupted(engine=None, queues=None) -> int:
                     .where(InferenceJob.status == InferenceJobStatus.RUNNING)
                     .values(status=InferenceJobStatus.FAILED, error=_INTERRUPTED, completed_at=now)
                 )
-                n += r.rowcount or 0
+                n += r.rowcount or 0  # ty: ignore[missing-attribute] — CursorResult.rowcount, stubs élargissent en Result
                 r = await s.execute(
                     update(ExportJob)
                     .where(ExportJob.status == "RUNNING")
                     .values(status="FAILED", error=_INTERRUPTED, completed_at=now)
                 )
-                n += r.rowcount or 0
+                n += r.rowcount or 0  # ty: ignore[missing-attribute] — CursorResult.rowcount, stubs élargissent en Result
                 r = await s.execute(
                     update(BenchmarkRun)
                     .where(BenchmarkRun.status == BenchmarkStatus.RUNNING)
                     .values(status=BenchmarkStatus.FAILED)
                 )
-                n += r.rowcount or 0
+                n += r.rowcount or 0  # ty: ignore[missing-attribute] — CursorResult.rowcount, stubs élargissent en Result
             # Interrupted import: the project becomes importable again. The main worker
             # sweeps every stuck project (historical behavior); the ingest one only its own.
             await _release_projects(s, None if main else failed_projects)

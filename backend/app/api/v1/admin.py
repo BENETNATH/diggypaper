@@ -171,8 +171,8 @@ async def update_settings(
     return await get_all(db, scope, payload.project_id, payload.user_id)
 
 
-@router.post("/settings/smtp/test")
-async def test_smtp(payload: SmtpTestRequest, db: DbDep, admin: AdminDep) -> dict:
+@router.post("/settings/smtp/test", response_model=None)
+async def test_smtp(payload: SmtpTestRequest, db: DbDep, admin: AdminDep) -> JSONResponse | dict:
     """Sends a test email with the effective SMTP config (DB, env fallback).
 
     ``to`` absent -> email of the current admin. 200 {sent: true} or

@@ -193,7 +193,7 @@ async def update_prompt(
     if payload.user_prompt_schema is not None:
         p.user_prompt_schema = payload.user_prompt_schema
     if payload.status is not None:
-        p.status = payload.status
+        p.status = PromptStatus(payload.status)  # validator _check_status (∈ _STATUSES)
     await db.commit()
     await db.refresh(p)
     return _payload(p)

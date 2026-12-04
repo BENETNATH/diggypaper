@@ -391,7 +391,7 @@ def identified_parts(articles, import_jobs) -> tuple[list[str], bool]:
     lists = any(j.kind in ("references", "crate") for j in import_jobs) or any(
         a.source is None for a in articles
     )
-    return [source_name(s) for s in sources], lists
+    return [source_name(s) or s for s in sources], lists  # s non-None → nom non-None
 
 
 def render_svg(
@@ -467,7 +467,7 @@ def render_svg(
     if origin:
         first = L["from_search"].format(name=origin["name"])
     elif sources is None and lists is None:  # historical caller: static label
-        ident_parts = [source_name("pubmed"), L["identified_lists"]]
+        ident_parts = [source_name("pubmed") or "PubMed", L["identified_lists"]]
     else:
         ident_parts = list(sources or [])
         if lists:

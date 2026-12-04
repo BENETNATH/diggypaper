@@ -148,6 +148,7 @@ async def _request_with_retry(
             continue
         _raise_for_status(resp)
         return resp
+    raise NCBIError("timeout")  # inatteignable : chaque itération retourne ou lève
 
 
 def _check_xml_size(resp: httpx.Response) -> None:
@@ -545,7 +546,7 @@ class PubMedAdapter:
             m["native_id"] = m.get("pmid")  # contrat : native_id (PubMed = PMID)
         return metas
 
-    async def fetch_fulltext(self, id: str) -> tuple[str, list[dict]] | None:
+    async def fetch_fulltext(self, id: str) -> tuple[str | None, list[dict]] | None:
         if not id:
             return None
         methods, sections = await fetch_fulltext(id, self._http)

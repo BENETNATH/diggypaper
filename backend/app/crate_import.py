@@ -64,7 +64,8 @@ def _budget(zf: zipfile.ZipFile) -> _ReadBudget:
     budget = getattr(zf, "_crate_budget", None)
     if budget is None:
         budget = _ReadBudget(MAX_TOTAL)
-        zf._crate_budget = budget  # private attribute: no public signature to change
+        # setattr: private attribute held on the ZipFile (no public signature to change)
+        setattr(zf, "_crate_budget", budget)  # noqa: B010 — l'assignment directe est signalée par ty (missing-attribute)
     return budget
 
 
@@ -182,7 +183,8 @@ def _pdf_member(zf: zipfile.ZipFile, key: str) -> str | None:
             m = re.fullmatch(r"articles/([^/]+)/[^/]+\.pdf", n)
             if m:
                 index.setdefault(m.group(1), n)
-        zf._crate_pdfs = index
+        # setattr: private attribute held on the ZipFile (index built once)
+        setattr(zf, "_crate_pdfs", index)  # noqa: B010 — l'assignment directe est signalée par ty (missing-attribute)
     return index.get(key)
 
 

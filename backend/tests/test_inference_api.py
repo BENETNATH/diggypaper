@@ -37,7 +37,7 @@ async def _make_user(session: AsyncSession, email: str, role: UserRole, password
     return user
 
 
-async def _create_frozen_project(client, session, researcher_user) -> str:
+async def _create_frozen_project(client, session, researcher_user) -> tuple[str, str]:
     """Creates a FROZEN project with 1 article + prompt + model (inference prerequisites)."""
     resp = await client.post("/api/v1/projects", json={"title": "P1"})
     assert resp.status_code == 201

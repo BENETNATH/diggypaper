@@ -224,9 +224,11 @@ async def test_import_progress_bumps_updated_at(session):
     session.add(job)
     await session.commit()
     before = job.updated_at
+    assert before is not None  # posé à la création du job
     job.result_json = {"phase": "importing", "done": 1, "total": 2}
     await session.commit()
     await session.refresh(job)
+    assert job.updated_at is not None
     assert job.updated_at.replace(tzinfo=None) > before.replace(tzinfo=None)
 
 

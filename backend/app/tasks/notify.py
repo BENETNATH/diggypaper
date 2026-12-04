@@ -9,7 +9,10 @@ break the job.
 import logging
 import uuid
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from app.db.models import Project, User
+from app.emails import Mailer
 from app.i18n import t
 
 logger = logging.getLogger(__name__)
@@ -40,8 +43,8 @@ async def notify_job_complete(
     project_id: str | uuid.UUID,
     job_type: str,
     stats: dict,
-    session_factory=None,
-    mailer=None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    mailer: Mailer | None = None,
     app_base_url: str = "http://localhost:8000",
 ) -> None:
     """Sends the end-of-job email to the project's LEAD (best-effort).
@@ -55,6 +58,7 @@ async def notify_job_complete(
             project_uuid = project_id
         else:
             project_uuid = uuid.UUID(str(project_id))
+        assert session_factory is not None  # chaque caller injecte sa session
         async with session_factory() as session:
             project = await session.get(Project, project_uuid)
             if project is None:

@@ -217,12 +217,11 @@ async def _run_benchmark(
                 # local models per model, OPENAI_API per key (spec
                 # 2026-12-01-parallelisme-par-lead — the same key is never
                 # tapped in parallel).
-                keys = sorted(
-                    {
-                        model_lock_key(m.backend_type, model_lock_identifier(m))
-                        for m in found.values()
-                    }
-                )
+                keys = set()
+                for m in found.values():
+                    assert m.backend_type is not None  # server_default OLLAMA
+                    keys.add(model_lock_key(m.backend_type, model_lock_identifier(m)))
+                keys = sorted(keys)
                 if keys:
                     if redis is None:
                         from redis import asyncio as redis_asyncio
@@ -317,6 +316,7 @@ async def _recompute_results(session: AsyncSession, run: BenchmarkRun) -> None:
     """Recomputes the per-variant results (scores, agreement, error count) from the
     stored predictions — used after the retry of the failed predictions."""
     base_project = await session.get(Project, run.project_id)
+    assert base_project is not None  # FK run.project_id
     search = await get_search(session, base_project, run.search_id)
     project = ScopedProject(base_project, search)
     fields = project_fields(project)
@@ -428,6 +428,7 @@ async def _retry_benchmark_errors(
             if not failed:
                 return {"retried": 0, "still_failing": 0}
             base_project = await session.get(Project, run.project_id)
+            assert base_project is not None  # FK run.project_id
             search = await get_search(session, base_project, run.search_id)
             project = ScopedProject(base_project, search)
             lot_ids = set(
@@ -502,6 +503,7 @@ async def _retry_benchmark_errors(
                 took = time.monotonic() - start
                 # Normalisation de la sortie modèle (jamais sur les réponses humaines, R3).
                 prediction = coerce_prediction(fields, prediction)
+                assert prediction is not None  # entrée dict → sortie dict
                 p.decision_json = prediction
                 p.confidence_score = metrics.confidence(prediction.get("confidence_score"))
                 p.error = error
@@ -566,6 +568,7 @@ async def _do_benchmark(
 ) -> dict:
     """Benchmark body: each (model, variant) answers each article of the lot."""
     base_project = await session.get(Project, run.project_id)
+    assert base_project is not None  # FK run.project_id
     search = await get_search(session, base_project, run.search_id)
     project = ScopedProject(base_project, search)  # question / items / parts of the search
     fields = project_fields(project)
@@ -655,6 +658,7 @@ async def _do_benchmark(
                     errors += 1
                 # Normalisation de la sortie modèle (jamais sur les réponses humaines, R3).
                 prediction = coerce_prediction(fields, prediction)
+                assert prediction is not None  # entrée dict → sortie dict
                 took = time.monotonic() - start
                 total_time += took
                 preds[article.id] = prediction

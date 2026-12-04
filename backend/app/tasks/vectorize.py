@@ -266,7 +266,9 @@ async def _vectorize_results(
             )
         ).scalars()
         for p in preds:
-            latest_pred.setdefault(p.article_id, p)  # first per article = the latest
+            aid = p.article_id
+            assert aid is not None  # filtré par in_([a.id ...]), tous non-None
+            latest_pred.setdefault(aid, p)  # first per article = the latest
     for article in articles:
         pred = latest_pred.get(article.id)
         rendered = (

@@ -132,10 +132,13 @@ async def chat(
     results_stats: dict | None = None
     if results_mode:
         # The results mode needs actual results (deterministic stats, R5.2).
+        assert search is not None  # search_id requis (400 ci-dessus)
         results_stats = await compute_result_stats(db, project_id, search.id)
         if results_stats["n_results"] == 0:
             raise HTTPException(400, detail=f"chat_no_results — {t(lang, 'chat_no_results')}")
     if results_mode:
+        assert search is not None
+        assert results_stats is not None  # calculée dans le bloc results_mode ci-dessus
         found = await semantic_search(
             db, project_id, payload.question, limit=RESULTS_TOP_K, search_id=search.id
         )

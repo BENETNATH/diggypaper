@@ -9,17 +9,24 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 import sqlalchemy as sa
-from sqlalchemy import String, select
+from sqlalchemy import Index, String, Table, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from test_pubmed import esearch_params
 
+from app.db.base import Base
 from app.db.models import Article, ImportJob, ImportJobStatus, Project, ProjectStatus
 from app.refimport import parse_references
 from app.sources import DateBounds
 from app.tasks import _import_pubmed, import_pubmed_task
 
 BACKEND = Path(__file__).resolve().parents[1]
+
+
+def _table(model: type[Base]) -> Table:
+    tbl = model.__table__
+    assert isinstance(tbl, Table)  # modèle déclaratif
+    return tbl
 
 
 @pytest.fixture(autouse=True)
@@ -99,7 +106,7 @@ class FakeSource:
     async def fetch_metadata(self, ids: list[str]) -> list[dict]:
         return [dict(self.metas[i]) for i in ids if i in self.metas]
 
-    async def fetch_fulltext(self, id: str) -> tuple[str, list[dict]] | None:
+    async def fetch_fulltext(self, id: str) -> tuple[str | None, list[dict]] | None:
         return None
 
 
@@ -124,7 +131,8 @@ def test_article_and_import_job_source_columns():
 
 def test_article_source_native_unique_index():
     """Unique partiel (project_id, source, native_id) WHERE native_id IS NOT NULL."""
-    ix = {i.name: i for i in Article.__table__.indexes}["uq_articles_project_source_native"]
+    indexes: dict[str | None, Index] = {i.name: i for i in _table(Article).indexes}
+    ix = indexes["uq_articles_project_source_native"]
     assert ix.unique
     assert [c.name for c in ix.columns] == ["project_id", "source", "native_id"]
     for dialect in ("postgresql", "sqlite"):
@@ -153,7 +161,7 @@ async def test_triplet_unique_enforced_null_native_free(session):
 
 def test_pmid_unique_index_kept():
     """Guard (D1): the (project_id, pmid) unique stays — cross-source dedup by PMID."""
-    assert "uq_articles_project_pmid" in {i.name for i in Article.__table__.indexes}
+    assert "uq_articles_project_pmid" in {i.name for i in _table(Article).indexes}
 
 
 # --- §1 Migration 0030 ---------------------------------------------------------------------
@@ -163,6 +171,8 @@ def _migration(rev: str):
     found = sorted((BACKEND / "alembic" / "versions").glob(f"{rev}_*.py"))
     assert len(found) == 1, f"migration {rev} attendue"
     spec = importlib.util.spec_from_file_location(f"migration_{rev}", found[0])
+    assert spec is not None  # fichier trouvé plus haut
+    assert spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -234,7 +244,7 @@ def test_migration_0030_backfill_and_downgrade_on_sqlite(tmp_path, monkeypatch):
     }
     ix = {i["name"]: i for i in sa.inspect(eng).get_indexes("articles")}
     assert ix["uq_articles_project_source_native"]["unique"]
-    with pytest.raises(sa.exc.IntegrityError), eng.begin() as c:
+    with pytest.raises(IntegrityError), eng.begin() as c:
         c.exec_driver_sql(
             "INSERT INTO articles (id, project_id, pmid, source, native_id) "
             "VALUES ('a3', 'p', NULL, 'pubmed', '111')"
@@ -396,4 +406,5 @@ def test_task_wrapper_forwards_source():
     with patch("app.tasks._import_pubmed", new_callable=AsyncMock) as core:
         core.return_value = {"imported": 0}
         import_pubmed_task("proj-id", "q", source="europepmc")
+    assert core.await_args is not None  # tâche appelée
     assert core.await_args.kwargs["source"] == "europepmc"

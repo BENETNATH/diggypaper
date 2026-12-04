@@ -140,7 +140,7 @@ async def _prepare_run(
 async def _job_prediction_stats(db: AsyncSession, job_ids: list[uuid.UUID]) -> dict:
     """{job_id: (n_predictions, {status: n})} of the jobs' predictions in ONE
     GROUP BY (no N+1); a NULL status counts as "NONE"."""
-    stats = {jid: [0, {}] for jid in job_ids}
+    stats: dict[uuid.UUID, tuple[int, dict]] = {jid: (0, {}) for jid in job_ids}
     if stats:
         rows = (
             await db.execute(
@@ -154,8 +154,9 @@ async def _job_prediction_stats(db: AsyncSession, job_ids: list[uuid.UUID]) -> d
             )
         ).all()
         for jid, st, n in rows:
+            assert jid is not None  # filtré par in_(job_ids), tous non-None
             total, by_status = stats[jid]
-            stats[jid] = [total + n, {**by_status, st or "NONE": n}]
+            stats[jid] = (total + n, {**by_status, st or "NONE": n})
     return {jid: (t, m) for jid, (t, m) in stats.items()}
 
 
@@ -406,6 +407,7 @@ async def compare_jobs(
 
     await _require_project_member(db, project_id, user)
     project = await db.get(Project, project_id)
+    assert project is not None  # _require_project_member (404)
     scope = await get_search(db, project, search_id)
     if scope.kind == "blind":
         # The comparison would be an oracle on the masked answers (404,

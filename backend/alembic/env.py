@@ -17,7 +17,7 @@ if config.config_file_name is not None:
 
 # DATABASE_URL (env) prime sur alembic.ini
 config.set_main_option(
-    "sqlalchemy.url", os.environ.get("DATABASE_URL", config.get_main_option("sqlalchemy.url"))
+    "sqlalchemy.url", os.environ.get("DATABASE_URL", config.get_main_option("sqlalchemy.url") or "")
 )
 
 target_metadata = Base.metadata

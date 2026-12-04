@@ -105,15 +105,17 @@ class Mailer:
 
     async def send(self, to: str, subject: str, body: str) -> None:
         s = self._settings
-        creds = {"username": s.smtp_user, "password": s.smtp_password} if s.smtp_user else {}
+        # ``or None`` : smtp_user vide → pas de login (mêmes sémantiques que le
+        # ``**creds`` vide de l'implémentation d'origine)
         async with aiosmtplib.SMTP(
             hostname=s.smtp_host,
             port=s.smtp_port,
+            username=s.smtp_user or None,
+            password=s.smtp_password or None,
             start_tls=self._start_tls,
             use_tls=self._use_tls,
             timeout=SMTP_TIMEOUT,
             tls_context=self._context,
-            **creds,
         ) as session:
             msg = EmailMessage()
             msg["From"] = s.smtp_from

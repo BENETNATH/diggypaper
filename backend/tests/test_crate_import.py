@@ -302,7 +302,7 @@ def test_open_crate_rejects_what_is_not_a_diggypaper_crate(tmp_path):
 
 # --- zip bomb: bounds on what is actually decompressed, not on the headers ---
 
-_VALID = {"ro-crate-metadata.json": GRAPH, "project.json": '{"title": "T"}'}
+_VALID: dict[str, bytes | str] = {"ro-crate-metadata.json": GRAPH, "project.json": '{"title": "T"}'}
 
 
 def test_declared_total_over_max_total_is_rejected(tmp_path, monkeypatch):

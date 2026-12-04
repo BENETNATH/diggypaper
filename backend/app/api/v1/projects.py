@@ -19,7 +19,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import String, Text, and_, cast, false, func, literal_column, or_, select
+from sqlalchemy import String, Text, and_, cast, false, func, literal, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
@@ -461,7 +461,11 @@ async def get_project(
     payload = _project_payload(
         project, article_count=article_count, fulltext_count=fulltext_count, search=scope
     )
-    payload["role_in_project"] = member.role_in_project.value if member is not None else None
+    if member is not None:
+        assert member.role_in_project is not None  # server_default ANNOTATOR
+        payload["role_in_project"] = member.role_in_project.value
+    else:
+        payload["role_in_project"] = None
     return payload
 
 
@@ -675,10 +679,11 @@ async def keep_project(project_id: uuid.UUID, db: DbDep, user: UserDep) -> dict:
     warning for inactivity."""
     project = await _require_project_member(db, project_id, user)
     await _require_lead_or_admin(db, project_id, user)
-    project.kept_at = datetime.now(UTC)
+    kept_at = datetime.now(UTC)
+    project.kept_at = kept_at
     project.retention_warned_at = None
     await db.commit()
-    return {"kept_at": project.kept_at.isoformat()}
+    return {"kept_at": kept_at.isoformat()}
 
 
 @router.post("/{project_id}/fulltext", status_code=202)
@@ -737,16 +742,18 @@ async def cancel_import(project_id: uuid.UUID, db: DbDep, user: UserDep) -> dict
             await asyncio.to_thread(celery_app.control.revoke, job.job_id, terminate=True)
         except Exception:  # noqa: BLE001
             logger.warning("import cancel: revoke failed for task %s", job.job_id, exc_info=True)
+    assert project.status is not None  # server_default DRAFT
     return {"cancelled": len(jobs), "status": project.status.value}
 
 
 @router.post(
     "/{project_id}/query-volume",
+    response_model=None,
     dependencies=[Depends(_rate_limit_dependency("query_volume", QUERY_VOLUME_RATE_LIMIT))],
 )
 async def query_volume(
     project_id: uuid.UUID, payload: ImportRequest, db: DbDep, user: UserDep
-) -> dict:
+) -> JSONResponse | dict:
     """Result volume of the requested source (default PubMed) for the query.
 
     m-1: sanitized source error -> 502 {error: <source>_unavailable} (no
@@ -900,7 +907,7 @@ def _triage_queue_where(triage: dict | None, hdec, pdec) -> list:
     reads_abstract = "abstract" in ts or "all" in ts
     has_text = or_(
         func.coalesce(_json_array_len(Article.sections), 0) > 0,
-        and_(reads_abstract, Article.abstract.is_not(None), Article.abstract != ""),
+        and_(literal(reads_abstract), Article.abstract.is_not(None), Article.abstract != ""),
     )
     conds = [has_text]  # the queue shows only the articles the analysis can read
     for cr in triage["criteria"]:

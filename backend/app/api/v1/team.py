@@ -96,6 +96,7 @@ async def invite_member(
         )
         await db.commit()
         # Same response whether the account exists or not (no enumeration of accounts).
+        assert existing.language_preference is not None  # server_default fr
         status, lang = "invited", existing.language_preference.value
         link = f"{settings.app_base_url}/projects/{project_id}"
         kind = "project_added"

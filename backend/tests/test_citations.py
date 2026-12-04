@@ -100,6 +100,7 @@ async def test_import_citations_adds_candidates_and_creates_search(engine):
         by_pmid = {a.pmid: a for a in new}
         assert set(by_pmid) == {"20", "11", "21"} and by_pmid["20"].origin_seeds == 2
         search = await s.get(Search, __import__("uuid").UUID(result["search_id"]))
+        assert search is not None  # créé par l'import
         lot = (
             (
                 await s.execute(
@@ -110,6 +111,7 @@ async def test_import_citations_adds_candidates_and_creates_search(engine):
             .all()
         )
         assert set(lot) == {a.id for a in new}
+        assert search.parent_spec is not None  # lot de citations (parent connu)
         assert search.parent_spec["citations"]["seeds"] == 2 and not search.lot_all
 
 

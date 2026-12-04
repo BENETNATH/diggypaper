@@ -6,11 +6,15 @@ import pytest
 from sqlalchemy import (
     JSON,
     Boolean,
+    ColumnElement,
     DateTime,
+    Enum,
     Float,
+    Index,
     Integer,
     LargeBinary,
     String,
+    Table,
     Text,
     UniqueConstraint,
     Uuid,
@@ -50,6 +54,19 @@ from app.db.models import (
     User,
     UserRole,
 )
+
+
+def _enums(col: ColumnElement) -> list[str] | None:
+    t = col.type
+    assert isinstance(t, Enum)  # la colonne est déclarée Enum dans le modèle
+    return t.enums
+
+
+def _table(model: type[Base]) -> Table:
+    tbl = model.__table__
+    assert isinstance(tbl, Table)  # modèle déclaratif
+    return tbl
+
 
 EXPECTED_TABLES = {
     "users",
@@ -119,9 +136,9 @@ def test_users_columns():
     assert isinstance(c["hashed_password"].type, String)
     assert not c["hashed_password"].nullable
     assert c["full_name"].nullable
-    assert c["role"].type.enums == ["ADMIN", "RESEARCHER"]
+    assert _enums(c["role"]) == ["ADMIN", "RESEARCHER"]
     assert c["role"].server_default.arg == "RESEARCHER"
-    assert c["language_preference"].type.enums == ["fr", "en", "de", "es"]
+    assert _enums(c["language_preference"]) == ["fr", "en", "de", "es"]
     assert c["language_preference"].server_default.arg == "fr"
     assert isinstance(c["data_consent_given"].type, Boolean)
     assert c["data_consent_given"].server_default is not None
@@ -193,9 +210,9 @@ def test_projects_columns():
     assert c["description"].nullable
     assert fk(c["created_by"]).column is User.__table__.c.id
     assert fk(c["created_by"]).ondelete == "SET NULL"
-    assert c["status"].type.enums == ["DRAFT", "FROZEN", "PROCESSING", "COMPLETED"]
+    assert _enums(c["status"]) == ["DRAFT", "FROZEN", "PROCESSING", "COMPLETED"]
     assert c["status"].server_default.arg == "DRAFT"
-    assert c["default_language"].type.enums == ["fr", "en", "de", "es"]
+    assert _enums(c["default_language"]) == ["fr", "en", "de", "es"]
     assert c["default_language"].server_default.arg == "en"
     assert isinstance(c["created_at"].type, DateTime)
     assert c["created_at"].server_default is not None
@@ -211,12 +228,12 @@ def test_project_members_composite_pk_and_fks():
     c = ProjectMember.__table__.columns
     assert set(c.keys()) == {"project_id", "user_id", "role_in_project"}
     assert c["project_id"].primary_key and c["user_id"].primary_key
-    assert len(ProjectMember.__table__.primary_key) == 2
+    assert len(list(ProjectMember.__table__.primary_key)) == 2
     assert fk(c["project_id"]).column is Project.__table__.c.id
     assert fk(c["project_id"]).ondelete == "CASCADE"
     assert fk(c["user_id"]).column is User.__table__.c.id
     assert fk(c["user_id"]).ondelete == "CASCADE"
-    assert c["role_in_project"].type.enums == ["LEAD", "ANNOTATOR"]
+    assert _enums(c["role_in_project"]) == ["LEAD", "ANNOTATOR"]
     assert c["role_in_project"].server_default.arg == "ANNOTATOR"
 
 
@@ -285,7 +302,7 @@ def test_articles_columns():
 
 def test_articles_pmid_partial_unique_index():
     """M2 : index unique partiel (project_id, pmid) WHERE pmid IS NOT NULL."""
-    indexes = {ix.name: ix for ix in Article.__table__.indexes}
+    indexes: dict[str | None, Index] = {ix.name: ix for ix in _table(Article).indexes}
     assert "uq_articles_project_pmid" in indexes
     ix = indexes["uq_articles_project_pmid"]
     assert ix.unique
@@ -341,7 +358,7 @@ def test_import_job_columns():
     assert fk(c["created_by"]).ondelete == "SET NULL"
     assert isinstance(c["query"].type, Text) and not c["query"].nullable
     assert isinstance(c["job_id"].type, String) and c["job_id"].nullable
-    assert c["status"].type.enums == ["PENDING", "RUNNING", "COMPLETED", "FAILED"]
+    assert _enums(c["status"]) == ["PENDING", "RUNNING", "COMPLETED", "FAILED"]
     assert c["status"].server_default.arg == "PENDING"
     assert isinstance(c["result_json"].type, JSON)
     assert isinstance(c["error"].type, Text) and c["error"].nullable
@@ -383,7 +400,7 @@ def test_model_registry_columns():
     assert c["id"].primary_key
     assert c["name"].unique
     assert not c["name"].nullable
-    assert c["backend_type"].type.enums == [
+    assert _enums(c["backend_type"]) == [
         "OLLAMA",
         "LLAMA_CPP",
         "TRANSFORMERS",
@@ -432,7 +449,7 @@ def test_benchmark_runs_columns():
     assert fk(c["created_by"]).ondelete == "SET NULL"
     assert not c["prompt_template_id"].foreign_keys  # spec : UUID simple, pas de FK
     assert isinstance(c["models_tested"].type, JSON)
-    assert c["status"].type.enums == ["PENDING", "RUNNING", "COMPLETED", "FAILED"]
+    assert _enums(c["status"]) == ["PENDING", "RUNNING", "COMPLETED", "FAILED"]
     assert c["status"].server_default.arg == "PENDING"
     assert c["created_at"].server_default is not None
 
@@ -491,9 +508,9 @@ def test_prompt_templates_columns():
     assert c["title"].nullable
     assert isinstance(c["system_prompt"].type, Text)
     assert isinstance(c["user_prompt_schema"].type, Text)
-    assert c["prompt_type"].type.enums == ["INCLUSION", "EXTRACTION"]
+    assert _enums(c["prompt_type"]) == ["INCLUSION", "EXTRACTION"]
     assert c["prompt_type"].server_default.arg == "EXTRACTION"
-    assert c["status"].type.enums == ["DRAFT", "TESTED", "PRODUCTION"]
+    assert _enums(c["status"]) == ["DRAFT", "TESTED", "PRODUCTION"]
     assert c["status"].server_default.arg == "DRAFT"
 
 
@@ -555,7 +572,7 @@ def test_article_predictions_columns():
     assert isinstance(c["decision_json"].type, JSON)
     assert isinstance(c["confidence_score"].type, Float)
     assert isinstance(c["evidence_quotes"].type, JSON)
-    assert c["status"].type.enums == [
+    assert _enums(c["status"]) == [
         "AUTO_ACCEPTED",
         "AUTO_REJECTED",
         "NEEDS_HUMAN_REVIEW",
@@ -594,13 +611,13 @@ def test_section_embeddings_columns():
     # unique étendu : corpus (search_id NULL) et sous-analyses coexistent
     unique_sets = {
         frozenset(con.columns.keys())
-        for con in SectionEmbedding.__table__.constraints
+        for con in _table(SectionEmbedding).constraints
         if isinstance(con, UniqueConstraint)
     }
     assert frozenset(("article_id", "section_index", "search_id")) in unique_sets
     # garde du corpus : unique partiel (article_id, section_index) WHERE search_id IS NULL
     corpus = [
-        i for i in SectionEmbedding.__table__.indexes if i.name == "uq_section_embeddings_corpus"
+        i for i in _table(SectionEmbedding).indexes if i.name == "uq_section_embeddings_corpus"
     ]
     assert len(corpus) == 1
     assert corpus[0].unique
@@ -652,7 +669,7 @@ def test_system_settings_columns():
     assert c["id"].primary_key
     assert isinstance(c["id"].type, Uuid)
     assert c["id"].default is not None
-    assert c["scope"].type.enums == ["GLOBAL", "PROJECT", "USER"]
+    assert _enums(c["scope"]) == ["GLOBAL", "PROJECT", "USER"]
     assert not c["scope"].nullable
     assert c["scope"].server_default.arg == "GLOBAL"
     assert fk(c["project_id"]).column is Project.__table__.c.id
@@ -669,7 +686,7 @@ def test_system_settings_columns():
 
 
 def test_system_settings_unique_constraint():
-    uq = [c for c in SystemSettings.__table__.constraints if isinstance(c, UniqueConstraint)]
+    uq = [c for c in _table(SystemSettings).constraints if isinstance(c, UniqueConstraint)]
     assert len(uq) == 1
     assert [col.name for col in uq[0].columns] == ["scope", "project_id", "user_id", "key_name"]
 
@@ -1008,15 +1025,15 @@ def test_pg_ddl_uuid_default_and_varchar():
         ImportJob,
     ]
     for model in tables_with_uuid_pk:
-        ddl = str(CreateTable(model.__table__).compile(dialect=postgresql.dialect()))
+        ddl = str(CreateTable(_table(model)).compile(dialect=postgresql.dialect()))
         assert "DEFAULT gen_random_uuid()" in ddl, model.__tablename__
 
-    users_ddl = str(CreateTable(User.__table__).compile(dialect=postgresql.dialect()))
+    users_ddl = str(CreateTable(_table(User)).compile(dialect=postgresql.dialect()))
     assert "role VARCHAR" in users_ddl  # sans longueur
     assert "VARCHAR(10)" not in users_ddl
 
     # SQLite: the DB-side default compiles to NULL (gen_random_uuid() unknown).
-    sqlite_ddl = str(CreateTable(User.__table__).compile(dialect=sqlite.dialect()))
+    sqlite_ddl = str(CreateTable(_table(User)).compile(dialect=sqlite.dialect()))
     assert "DEFAULT NULL" in sqlite_ddl
 
 
@@ -1108,7 +1125,7 @@ def test_inference_jobs_columns():
     assert fk(c["search_id"]).column is Search.__table__.c.id
     assert fk(c["search_id"]).ondelete == "CASCADE"
     assert isinstance(c["options"].type, JSON)
-    assert c["status"].type.enums == ["PENDING", "RUNNING", "COMPLETED", "FAILED"]
+    assert _enums(c["status"]) == ["PENDING", "RUNNING", "COMPLETED", "FAILED"]
     assert c["status"].server_default.arg == "PENDING"
     assert isinstance(c["result_json"].type, JSON)
     assert isinstance(c["error"].type, Text) and c["error"].nullable
@@ -1135,6 +1152,8 @@ def test_migration_0029_adds_traceability_columns(monkeypatch):
     found = sorted(versions.glob("0029_*.py"))
     assert len(found) == 1, "migration 0029 attendue"
     spec = importlib.util.spec_from_file_location("migration_0029", found[0])
+    assert spec is not None  # fichier trouvé plus haut
+    assert spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod.revision == "0029" and mod.down_revision == "0028"
@@ -1179,6 +1198,8 @@ def test_migration_0042_triage_policy_field_confidences(monkeypatch):
     found = sorted(versions.glob("0042_*.py"))
     assert len(found) == 1, "migration 0042 attendue"
     spec = importlib.util.spec_from_file_location("migration_0042", found[0])
+    assert spec is not None  # fichier trouvé plus haut
+    assert spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod.revision == "0042" and mod.down_revision == "0041"
@@ -1325,6 +1346,8 @@ def test_migration_0043_run_name_and_definition_hash(monkeypatch):
     found = sorted(versions.glob("0043_*.py"))
     assert len(found) == 1, "migration 0043 attendue"
     spec = importlib.util.spec_from_file_location("migration_0043", found[0])
+    assert spec is not None  # fichier trouvé plus haut
+    assert spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod.revision == "0043" and mod.down_revision == "0042"
@@ -1366,6 +1389,8 @@ def test_migration_0046_model_api_key_hash(monkeypatch):
     found = sorted(versions.glob("0046_*.py"))
     assert len(found) == 1, "migration 0046 attendue"
     spec = importlib.util.spec_from_file_location("migration_0046", found[0])
+    assert spec is not None  # fichier trouvé plus haut
+    assert spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod.revision == "0046" and mod.down_revision == "0045"

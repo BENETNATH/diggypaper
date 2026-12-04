@@ -69,6 +69,8 @@ async def _project_status(engine, project_id) -> ProjectStatus:
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with factory() as session:
         project = await session.get(Project, project_id)
+        assert project is not None  # créé par le test
+        assert project.status is not None  # server_default DRAFT
         return project.status
 
 
@@ -110,7 +112,7 @@ class FakeSourceAdapter:
             return []
         return [self.meta_by_id[nid] for nid in ids if nid in self.meta_by_id]
 
-    async def fetch_fulltext(self, id: str) -> tuple[str, list[dict]] | None:
+    async def fetch_fulltext(self, id: str) -> tuple[str | None, list[dict]] | None:
         self.calls.append(("fetch_fulltext", id))
         return self.fulltext_by_id.get(id)
 
@@ -164,7 +166,9 @@ async def test_contract_fake_drives_import_pipeline_full_flow(engine):
     # Articles: fulltext (methods + sections) for 2; license notice for the 3rd.
     articles = await _articles_for(engine, project.id)
     by_pmid = {a.pmid: a for a in articles}
-    assert by_pmid["3"].methods_text == "methods3" and len(by_pmid["3"].sections) == 1
+    assert by_pmid["3"].methods_text == "methods3"
+    assert by_pmid["3"].sections is not None  # fulltext présent (méthodes3)
+    assert len(by_pmid["3"].sections) == 1
     assert by_pmid["2"].methods_text == "methods2" and by_pmid["2"].sections
     assert by_pmid["1"].fulltext_note == "preprint_not_archived"
     assert by_pmid["1"].methods_text is None and not by_pmid["1"].sections
@@ -533,4 +537,5 @@ def test_datebounds_defaults():
     b = DateBounds(date(2024, 1, 1), date(2025, 1, 1))
     assert b.date_from == date(2024, 1, 1) and b.date_to == date(2025, 1, 1)
     with pytest.raises(dataclasses.FrozenInstanceError):
-        b.date_from = date(2025, 1, 1)
+        # setattr : ty refuse l'assignment sur une propriété en lecture seule
+        setattr(b, "date_from", date(2025, 1, 1))  # noqa: B010 — le but est l'erreur FrozenInstanceError

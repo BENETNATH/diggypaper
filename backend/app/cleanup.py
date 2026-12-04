@@ -92,9 +92,10 @@ async def delete_projects(db: AsyncSession, project_ids: list, keep: tuple = ())
         .scalars()
         .all()
     )
-    directory = Path(os.environ.get("EXPORT_DIR", "/app/exports"))
+    directory = Path(os.environ.get("EXPORT_DIR") or "/app/exports")
     for name in names:
+        assert name is not None  # filtré en SQL (is_not(None))
         (directory / name).unlink(missing_ok=True)
     res = await db.execute(delete(Project).where(Project.id.in_(project_ids)))
     await purge_orphans(db, list(members), keep)
-    return res.rowcount or 0
+    return res.rowcount or 0  # ty: ignore[missing-attribute] — CursorResult.rowcount, stubs élargissent en Result

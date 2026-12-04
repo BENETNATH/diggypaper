@@ -4,6 +4,7 @@ import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
 
+import httpx
 from sqlalchemy import select
 
 from app.db.models import PasswordReset, User
@@ -19,11 +20,11 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-async def _request(client, email: str) -> "object":
+async def _request(client, email: str) -> httpx.Response:
     return await client.post("/api/v1/auth/password-reset/request", json={"email": email})
 
 
-async def _confirm(client, token: str, password: str = "new-pass-1234") -> "object":
+async def _confirm(client, token: str, password: str = "new-pass-1234") -> httpx.Response:
     return await client.post(
         "/api/v1/auth/password-reset/confirm", json={"token": token, "new_password": password}
     )

@@ -163,7 +163,10 @@ def primary_value(scored: dict, fields: list[dict]) -> tuple[str, str, float | N
     ``metric`` (default recall), else the relevance recall (a triage must miss nothing)."""
     for f in fields:
         if f.get("primary"):
-            metric = f.get("metric") if f.get("metric") in METRICS else "recall"
+            raw_metric = f.get("metric")
+            metric: str = (
+                raw_metric if isinstance(raw_metric, str) and raw_metric in METRICS else "recall"
+            )
             data = scored["items"].get(f["key"], {})
             return f["key"], metric, data.get(metric, data.get("f1"))
     return "relevance", "recall", scored["relevance"]["recall"]

@@ -74,7 +74,8 @@ def to_ris(articles, notes: dict | None = None) -> str:
     out: list[str] = []
     for a in articles:
         y, m, d = _ymd(a.pub_date)
-        rec = [("TY", "JOUR"), ("TI", _clean(a.title))]
+        # None = tag absent (filtré par le _clean final, cf. L101)
+        rec: list[tuple[str, str | None]] = [("TY", "JOUR"), ("TI", _clean(a.title))]
         rec += [("AU", _author(n)) for n in a.authors or []]
         if a.journal:
             rec += [("JO", a.journal), ("T2", a.journal)]

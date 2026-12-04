@@ -2,9 +2,10 @@
 with their leftovers, tracked invitations (list, resend, revocation)."""
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import Table, func, select
 
 from app.core.security import decode_invite_token
+from app.db.base import Base
 from app.db.models import (
     Article,
     ExportJob,
@@ -27,6 +28,12 @@ API = "/api/v1"
 def public_urls(monkeypatch):
     """No DNS in tests: every URL is "public"."""
     monkeypatch.setattr("app.api.v1.models.check_public_url", lambda url: None)
+
+
+def _table(model: type[Base]) -> Table:
+    tbl = model.__table__
+    assert isinstance(tbl, Table)  # modèle déclaratif
+    return tbl
 
 
 async def _login(client, email, password):
@@ -132,9 +139,9 @@ async def test_model_shared_with_project_follows_membership(
     assert await _names(client, project_id=str(other.id)) == []  # shared to another project
     # removed from the project: no more access
     await session.execute(
-        ProjectMember.__table__.delete().where(
-            ProjectMember.user_id == bob.id, ProjectMember.project_id == project.id
-        )
+        _table(ProjectMember)
+        .delete()
+        .where(ProjectMember.user_id == bob.id, ProjectMember.project_id == project.id)
     )
     await session.commit()
     assert await _names(client) == []
@@ -166,7 +173,8 @@ async def test_project_share_grants_lead_only_not_every_member(
 
     # promoted to LEAD: granted
     await session.execute(
-        ProjectMember.__table__.update()
+        _table(ProjectMember)
+        .update()
         .where(ProjectMember.user_id == bob.id, ProjectMember.project_id == project.id)
         .values(role_in_project=ProjectMemberRole.LEAD)
     )

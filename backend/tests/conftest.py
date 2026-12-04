@@ -1,6 +1,7 @@
 """Shared fixtures: in-memory async SQLite engine + session + API client."""
 
 import os
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 # Settings reads "./.env" relative to the CWD: run from the repo root, pytest
@@ -79,7 +80,7 @@ async def engine():
 
 
 @pytest.fixture
-async def session(engine) -> AsyncSession:
+async def session(engine) -> AsyncIterator[AsyncSession]:
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with factory() as sess:
         yield sess
@@ -165,7 +166,7 @@ async def client(engine, session, mock_mailer):
 
     app = create_app()
 
-    async def _override_get_db() -> AsyncSession:
+    async def _override_get_db() -> AsyncIterator[AsyncSession]:
         yield session
 
     app.dependency_overrides[get_db] = _override_get_db

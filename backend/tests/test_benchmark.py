@@ -17,11 +17,12 @@ from app.db.models import (
     Project,
     PromptTemplate,
 )
+from app.inference import OpenAICompatibleService
 from app.searches import ensure_default_search
 from app.tasks.benchmark import _run_benchmark
 
 
-class FakeInference:
+class FakeInference(OpenAICompatibleService):
     """Mocked inference: returns a fixed prediction."""
 
     def __init__(self, prediction: dict):
@@ -414,9 +415,12 @@ async def test_benchmark_provider_error_recorded_not_fatal(engine, session, fake
     await session.commit()
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-    class Flaky:
-        async def infer(self, m, system, user):
-            if "BADMARKER" in user:
+    class Flaky(OpenAICompatibleService):
+        def __init__(self) -> None:
+            pass
+
+        async def infer(self, model, system_prompt, user_prompt):
+            if "BADMARKER" in user_prompt:
                 raise InferenceError("provider_error_404")
             return _gt()
 
@@ -476,9 +480,12 @@ async def test_benchmark_retry_errors(engine, session, fake_redis):
     await session.commit()
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-    class Flaky:
-        async def infer(self, m, system, user):
-            if "BADMARKER" in user:
+    class Flaky(OpenAICompatibleService):
+        def __init__(self) -> None:
+            pass
+
+        async def infer(self, model, system_prompt, user_prompt):
+            if "BADMARKER" in user_prompt:
                 raise InferenceError("provider_error_404")
             return _gt()
 
@@ -541,8 +548,11 @@ async def test_benchmark_retry_errors_persistent_failure(engine, session, fake_r
     await session.commit()
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-    class AlwaysBroken:
-        async def infer(self, m, system, user):
+    class AlwaysBroken(OpenAICompatibleService):
+        def __init__(self) -> None:
+            pass
+
+        async def infer(self, model, system_prompt, user_prompt):
             raise InferenceError("provider_error_FAILED_PRECONDITION")
 
     await _run_benchmark(

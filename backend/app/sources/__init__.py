@@ -45,13 +45,15 @@ class SourceAdapter(Protocol):
 
     async def search_volume(self, query: str, bornes: DateBounds | None) -> int: ...
 
-    async def iter_ids(
+    # ``def`` (pas ``async def``) : le member du Protocol renvoie l'itérateur
+    # asynchrone ; les adapters concrets restent des async generators.
+    def iter_ids(
         self, query: str, bornes: DateBounds | None, limit: int | None = None
     ) -> AsyncIterator[str]: ...
 
     async def fetch_metadata(self, ids: list[str]) -> list[dict]: ...
 
-    async def fetch_fulltext(self, id: str) -> tuple[str, list[dict]] | None: ...
+    async def fetch_fulltext(self, id: str) -> tuple[str | None, list[dict]] | None: ...
 
 
 #: Readable name of each source (exports, UI); an unknown source keeps its raw code.

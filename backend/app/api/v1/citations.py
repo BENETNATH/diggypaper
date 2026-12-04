@@ -74,11 +74,13 @@ async def expand_by_citations(
     await _require_lead_or_admin(db, project_id, user)
     seeds, selected = await _seeds(db, project, payload.selection)
     if payload.dry_run:
-        known = set(
-            (await db.execute(select(Article.pmid).where(Article.project_id == project.id)))
-            .scalars()
-            .all()
-        )
+        known = {
+            p
+            for p in (
+                await db.execute(select(Article.pmid).where(Article.project_id == project.id))
+            ).scalars()
+            if p is not None
+        }
         async with httpx.AsyncClient(timeout=30) as http:
             links = await citations.fetch_links(seeds, http, payload.direction)
         return {

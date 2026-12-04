@@ -30,6 +30,7 @@ import os
 import re
 import threading
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 
 import httpx
@@ -154,7 +155,7 @@ def _biblio(meta: dict) -> dict:
     }
 
 
-def _chunks(items: list, size: int):
+def _chunks(items: Sequence, size: int):
     for i in range(0, len(items), size):
         yield items[i : i + size]
 
@@ -714,7 +715,7 @@ async def _file_meta(e: dict, email: str, client: httpx.AsyncClient) -> tuple[di
 
 async def _fulltext_for(
     meta: dict, adapter: SourceAdapter | None, client: httpx.AsyncClient
-) -> tuple[str | None, list[dict], str, str | None, str | None] | None:
+) -> tuple[str | None, list[dict], str | None, str | None, str | None] | None:
     """Full text of the record → ``(methods, sections, source, url, note)`` or ``None``.
 
     Full-text id: ``fulltext_id`` (non-PubMed source, e.g. Europe PMC: JATS, label and
@@ -807,7 +808,7 @@ async def _insert_article(
     insert = _pg_insert if session.get_bind().dialect.name == "postgresql" else _sqlite_insert
     stmt = insert(Article).values(**values).on_conflict_do_nothing()
     result = await session.execute(stmt)
-    return (result.rowcount or 0) > 0, bool(values.get("sections"))
+    return (result.rowcount or 0) > 0, bool(values.get("sections"))  # ty: ignore[missing-attribute] — CursorResult.rowcount, stubs élargissent en Result
 
 
 async def _link_doi_article(
@@ -875,7 +876,7 @@ async def _record_failure(
     project: Project,
     job: ImportJob,
     exc: Exception,
-    restore: ProjectStatus = ProjectStatus.DRAFT,
+    restore: ProjectStatus | None = ProjectStatus.DRAFT,  # None = status prédéfaut absent
 ) -> None:
     """Failure (m10): job FAILED (sanitized error, C-1) + project becomes DRAFT again — best effort.
 
@@ -886,7 +887,9 @@ async def _record_failure(
     # A failed flush rolls the session back and expires ``project``: reading ``project.id``
     # would raise (PendingRollbackError) and the job would stay RUNNING forever. The
     # identity key survives expiry.
-    logger.error("import failed (project %s): %s", sa_inspect(project).identity[0], error)
+    identity = sa_inspect(project).identity
+    assert identity is not None  # project persisté (reçu du session)
+    logger.error("import failed (project %s): %s", identity[0], error)
     try:
         await session.rollback()
         job.status = ImportJobStatus.FAILED
@@ -1067,6 +1070,7 @@ async def _complete_fulltext(
                 from app.tasks.vectorize import vectorize_task
 
                 vectorize_task.delay(project_id, completed_ids)
+            assert job.result_json is not None  # state("done") assigné juste avant
             return job.result_json
     finally:
         if http is None:

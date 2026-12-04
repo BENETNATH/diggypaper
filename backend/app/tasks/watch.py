@@ -193,7 +193,7 @@ async def _import_fresh(
     project: Project,
     source: str,
     fresh: list[str],
-    client: httpx.AsyncClient | None,
+    client: httpx.AsyncClient,  # caller (run_watch_pass) garantit un client
     adapter,
 ) -> list[uuid.UUID]:
     """Imports the fresh ids with ``origin="watch"`` (reusing ``_insert_article``).
@@ -422,10 +422,11 @@ async def run_watch_pass(
         pending = (watch.last_matched or {}).get("pending") or []
         fresh += [nid for nid in pending if nid not in fresh]
 
-        watch.last_run_at = datetime.now(UTC)
+        run_at = datetime.now(UTC)
+        watch.last_run_at = run_at
         if not fresh:
             watch.last_matched = {
-                "run_at": watch.last_run_at.isoformat(),
+                "run_at": run_at.isoformat(),
                 "found": len(new_ids),
                 "matched": 0,
                 "new": [],
@@ -453,7 +454,7 @@ async def run_watch_pass(
             vectorize_task.delay(str(project.id), [str(i) for i in article_ids])
         if not article_ids:
             watch.last_matched = {
-                "run_at": watch.last_run_at.isoformat(),
+                "run_at": run_at.isoformat(),
                 "found": len(new_ids),
                 "matched": 0,
                 "new": [],
@@ -473,7 +474,7 @@ async def run_watch_pass(
         job = await launcher(db, watch, project, article_ids, creator)
         await db.commit()
         watch.last_matched = {
-            "run_at": watch.last_run_at.isoformat(),
+            "run_at": run_at.isoformat(),
             "found": len(new_ids),
             "imported": len(article_ids),
             "new": [str(i) for i in article_ids],
@@ -536,6 +537,7 @@ async def evaluate_watch_matches(
                 )
             ).scalars()
         )
+        assert job.search_id is not None  # job du pass (créé avec la search)
         decisions = await _decisions_for(db, lot, job.search_id, search)
         pass_fields = search.fields if search else None
         pass_keys = {f["key"] for f in pass_fields or []}
@@ -617,6 +619,7 @@ async def _decisions_for(
     ).all()
     out: dict[uuid.UUID, dict | None] = {}
     for aid, dj in rows:  # first per article = latest
+        assert aid is not None  # filtré par in_(lot), tous non-None
         out.setdefault(aid, dj)
     return out
 
@@ -688,6 +691,7 @@ async def _watch_email(
             lines.append(f"- {m.get('title') or m['article_id']} [{m.get('pmid') or ''}]{conf}")
             # Met criteria, one compact label per line (criteria-based watches).
             for i in m.get("criteria") or []:
+                assert criteria is not None  # critères présents (i ∈ critères)
                 label = _criterion_label(criteria[i], i, pass_fields, lang)
                 lines.append(f"    — {label}")
         subject = t(lang, "watch_alert_subject", m=str(len(matched)), search_name=name)
