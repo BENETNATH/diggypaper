@@ -4,7 +4,7 @@
   "license": "MIT",
   "private": true,
   "overrides": {
-    "minimatch": "11.0.8",
+    "minimatch": "11.0.11",
     "glob": "14.0.6"
   },
   "scripts": {
