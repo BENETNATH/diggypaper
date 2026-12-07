@@ -16,6 +16,7 @@ import io
 import logging
 import re
 import unicodedata
+from itertools import pairwise
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -100,9 +101,27 @@ def text_to_sections(lines: list[str]) -> list[dict]:
     return sections
 
 
+_MARGIN_NUM = re.compile(r"^\d{1,4}$")
+
+
+def _strip_margin_linenumbers(lines: list[str]) -> list[str]:
+    """Retire les numéros de ligne de marge isolés (72, 73, 74…) des pré-prints,
+    seulement si le document est visiblement numéroté : ≥ 10 lignes d'entiers purs
+    ET ≥ 8 % des lignes ET valeurs majoritairement croissantes (+1 ou +5 au moins
+    70 % du temps). Les lignes mixtes (« 72 the rats showed… ») ne sont jamais
+    touchées ; dans le doute, on conserve (spec 2026-12-07-preprint-linenumbers)."""
+    hits = [bool(_MARGIN_NUM.match(line.strip())) for line in lines]
+    values = [int(line.strip()) for line, hit in zip(lines, hits, strict=True) if hit]
+    steps = sum(1 for a, b in pairwise(values) if b - a in (1, 5))
+    if len(values) < 10 or len(values) < 0.08 * len(lines) or steps < 0.7 * (len(values) - 1):
+        return lines
+    return [line for line, hit in zip(lines, hits, strict=True) if not hit]
+
+
 def pdf_to_sections(data) -> list[dict]:
     """PDF text (bytes or an open PdfReader) → [{title, kind, text}] split at the
-    usual headings (IMRaD)."""
+    usual headings (IMRaD); margin line numbers of preprints are stripped
+    (_strip_margin_linenumbers, spec 2026-12-07)."""
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(data)) if isinstance(data, bytes) else data
@@ -110,7 +129,7 @@ def pdf_to_sections(data) -> list[dict]:
     for page in reader.pages[:MAX_PDF_PAGES]:
         # NUL is forbidden in Postgres JSONB ("unsupported Unicode escape sequence")
         lines += (page.extract_text() or "").replace("\x00", "").splitlines()
-    return text_to_sections(lines)
+    return text_to_sections(_strip_margin_linenumbers(lines))
 
 
 def pdf_sections_and_pages(data: bytes) -> tuple[list[dict], int]:

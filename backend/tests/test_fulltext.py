@@ -961,3 +961,66 @@ async def test_complete_article_rejects_js_url(session, article_with_pdf, monkey
     await session.commit()
     await session.refresh(art)
     assert art.fulltext_url is None
+
+
+# --- numéros de ligne de marge des pré-prints (spec 2026-12-07-preprint-linenumbers)
+
+
+def test_strip_margin_linenumbers_biorxiv_style():
+    """Cas 1 : numéros 1..N isolés entrelacés avec le corps → retirés, corps intact."""
+    from app.fulltext import _strip_margin_linenumbers
+
+    body = [f"sentence number {n} of the study" for n in range(1, 26)]
+    lines = [x for n in range(1, 26) for x in (str(n), body[n - 1])]
+    assert _strip_margin_linenumbers(lines) == body
+
+
+def test_strip_margin_linenumbers_unnumbered_unchanged():
+    """Cas 2 : document sans numérotation → texte inchangé (non-régression)."""
+    from app.fulltext import _strip_margin_linenumbers
+
+    lines = ["Introduction", "We studied 120 mice.", "Results", "They ran faster."]
+    assert _strip_margin_linenumbers(lines) == lines
+
+
+def test_strip_margin_linenumbers_isolated_integers_kept():
+    """Cas 3 : quelques entiers isolés, non séquentiels (données : « 120 » une fois)
+    → conservés : le seuil reste flou en faveur de la conservation."""
+    from app.fulltext import _strip_margin_linenumbers
+
+    lines = [
+        "Results",
+        "the yield was",
+        "120",
+        "grams per liter",
+        "of product",
+        "in 9 of 12 replicates",
+    ]
+    assert _strip_margin_linenumbers(lines) == lines
+
+
+def test_strip_margin_linenumbers_non_monotone_kept():
+    """Cas 4 : assez d'entiers isolés mais progression non monotone / non consécutive
+    (pas une numérotation de marge) → l'heuristique ne déclenche pas."""
+    from app.fulltext import _strip_margin_linenumbers
+
+    values = [3, 847, 12, 99, 5, 640, 22, 88, 7, 913, 30, 15, 61, 9, 702, 44, 18, 96, 2, 55]
+    lines = [x for v in values for x in ("text line", str(v))]
+    assert _strip_margin_linenumbers(lines) == lines
+
+
+def test_strip_margin_linenumbers_idempotent():
+    """Cas 5 : deux nettoyages consécutifs → identique."""
+    from app.fulltext import _strip_margin_linenumbers
+
+    lines = [x for n in range(1, 26) for x in (str(n), f"sentence number {n} of the study")]
+    once = _strip_margin_linenumbers(lines)
+    assert _strip_margin_linenumbers(once) == once
+
+
+def test_pdf_to_sections_strips_margin_linenumbers():
+    """Point d'application unique : pdf_to_sections (et donc pdf_sections_and_pages)
+    nettoie les numéros de marge — sections identiques à un PDF sans numérotation."""
+    body = [f"we report the measurement {i} of the cohort" for i in range(1, 31)]
+    numbered = [x for n in range(1, 31) for x in (str(n), body[n - 1])]
+    assert pdf_to_sections(make_pdf(numbered)) == pdf_to_sections(make_pdf(body))
