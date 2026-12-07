@@ -40,7 +40,7 @@ jobs:
         working-directory: backend
     services:
       postgres:
-        image: pgvector/pgvector:0.8.7-pg18
+        image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
