@@ -25,7 +25,7 @@ services:
     # Pinned to an explicit version tag (pgvector 0.8.7 / Postgres 18) instead
     # of the rolling "pg18" tag, so `docker compose pull` cannot silently swap
     # the DB image. Change deliberately via a reviewed source update.
-    image: pgvector/pgvector:0.8.7-pg18
+    image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
     shm_size: 1g  # parallel queries / pgvector HNSW builds (Docker default: 64 MB)
     mem_limit: ${POSTGRES_MEM_LIMIT:-4g}
     environment:

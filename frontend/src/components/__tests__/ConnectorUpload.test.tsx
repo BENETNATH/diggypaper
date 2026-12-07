@@ -40,7 +40,7 @@ const jsonResponse = (status: number, body: unknown) => ({
   json: async () => body,
 });
 
-(globalThis as Record<string, unknown>).fetch = jest.fn(async (input: unknown) =>
+(globalThis as Record<string, unknown>).fetch = jest.fn(async () =>
   jsonResponse(200, state.manifests)
 );
 
