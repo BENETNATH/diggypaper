@@ -366,3 +366,29 @@ def test_every_task_module_is_in_celery_include():
     include = set(celery_app.conf.include)
     missing = modules - include
     assert not missing, f"task modules missing from celery include: {sorted(missing)}"
+
+
+# --- spec 2026-12-06 §6. Le worker refuse les secrets de développement ------
+
+
+def test_worker_refuses_to_start_with_dev_secrets(monkeypatch):
+    """spec 2026-12-06 §6 : le worker, comme le serveur (F5), refuse de démarrer
+    avec des secrets de développement — le signal worker_init (émis avant les
+    bootsteps) interrompt le démarrage (SystemExit : le dispatch celery avale
+    les Exception, pas les BaseException)."""
+    from celery.signals import worker_init
+
+    from app.core.config import _DEV_JWT_SECRET, Settings
+
+    dev = Settings(jwt_secret=_DEV_JWT_SECRET)
+    monkeypatch.setattr("app.core.config.get_settings", lambda: dev)
+    with pytest.raises(SystemExit):
+        worker_init.send(sender=None)
+
+
+def test_worker_init_does_not_block_with_valid_secrets():
+    """Face opposée : avec les secrets de test (valides), le signal ne bloque pas
+    le démarrage du worker."""
+    from celery.signals import worker_init
+
+    worker_init.send(sender=None)  # ne doit pas lever

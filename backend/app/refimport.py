@@ -21,7 +21,10 @@ CROSSREF = "https://api.crossref.org/works"
 EPMC_SEARCH = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
 
 # ``<...::...>`` is kept (old Wiley SICI DOIs); any other ``<`` (HTML/JATS tag) ends the DOI.
-_DOI = re.compile(r"10\.\d{4,9}/(?:[^\s\"'<>\\{}]|<[^\s<>]*::[^\s<>]*>)+", re.I)
+# The SICI branch is a lookahead + one scan: the equivalent ``<[^\s<>]*::[^\s<>]*>``
+# backtracked quadratically on long bracket runs (spec 2026-12-06 §4: 100k chars
+# in <0.1 s; same recognized language, measured ~950 ms → ~4 ms on the worst case).
+_DOI = re.compile(r"10\.\d{4,9}/(?:[^\s\"'<>\\{}]|<(?=[^\s<>]*::)[^\s<>]*>)+", re.I)
 _PMID_LABEL = re.compile(r"(?:pmid|pubmed(?:/|\.ncbi\.nlm\.nih\.gov/)?)\W{0,3}(\d{1,9})\b", re.I)
 # One quantifier: the previous \s*,?\s* backtracked quadratically on long runs of spaces.
 _BIB_FIELD = re.compile(r"[\s,]*([\w-]+)\s*=\s*")

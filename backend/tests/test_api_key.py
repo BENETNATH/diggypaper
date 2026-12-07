@@ -9,6 +9,7 @@ import hashlib
 import re
 from datetime import UTC, datetime
 
+import httpx
 from sqlalchemy import select
 
 from app.db.models import User
@@ -159,3 +160,73 @@ async def test_anonymize_nulls_api_key(client, session, researcher_user, do_logi
     assert user.api_key_hash is None
     assert user.api_key_created_at is None
     assert (await client.get("/api/v1/auth/me", headers={"X-Api-Key": key})).status_code == 401
+
+
+# --- spec 2026-12-06 §3 (MD-3): la clé API suit le compte -------------------
+
+
+async def _change_password(client) -> httpx.Response:
+    return await client.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": "researcher-pass-123", "new_password": "new-pass-12345"},
+    )
+
+
+async def test_change_password_kills_api_key(client, researcher_user, do_login):
+    """La clé cesse de fonctionner dès que le mot de passe est changé : refusée
+    avec le même code qu'une clé inconnue (401 « Invalid API key »)."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    key = (await client.post("/api/v1/auth/me/api-key")).json()["api_key"]
+    assert (await _change_password(client)).status_code == 204
+    client.cookies.clear()  # la session cookie vient d'être réémise : header seul
+    resp = await client.get("/api/v1/auth/me", headers={"X-Api-Key": key})
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == "Invalid API key"  # même code qu'une clé inconnue
+
+
+async def test_password_reset_kills_api_key(
+    client, session, researcher_user, mock_mailer, do_login
+):
+    """La réinitialisation par e-mail change le mot de passe : la clé meurt aussi."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    key = (await client.post("/api/v1/auth/me/api-key")).json()["api_key"]
+    resp = await client.post(
+        "/api/v1/auth/password-reset/request", json={"email": "researcher@lab.fr"}
+    )
+    assert resp.status_code == 200
+    body = mock_mailer.sent[-1]["body"]
+    line = next(line for line in body.splitlines() if "/reset?token=" in line)
+    token = line.split("token=", 1)[1]
+    resp = await client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={"token": token.strip(), "new_password": "new-pass-12345"},
+    )
+    assert resp.status_code == 200
+    client.cookies.clear()
+    resp = await client.get("/api/v1/auth/me", headers={"X-Api-Key": key})
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == "Invalid API key"
+
+
+async def test_logout_kills_api_key(client, researcher_user, do_login):
+    """La clé cesse de fonctionner quand la personne se déconnecte."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    key = (await client.post("/api/v1/auth/me/api-key")).json()["api_key"]
+    assert (await client.post("/api/v1/auth/logout")).status_code == 204
+    resp = await client.get("/api/v1/auth/me", headers={"X-Api-Key": key})
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == "Invalid API key"
+
+
+async def test_regenerate_key_after_password_change(client, researcher_user, do_login):
+    """MD-3 : la personne régénère sa clé depuis la page prévue — après
+    effacement par le changement de mot de passe, POST /me/api-key remarche."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    old_key = (await client.post("/api/v1/auth/me/api-key")).json()["api_key"]
+    assert (await _change_password(client)).status_code == 204  # cookie de session réémis
+    resp = await client.post("/api/v1/auth/me/api-key")
+    assert resp.status_code == 201  # plus de 409 « already set » : la clé est morte
+    new_key = resp.json()["api_key"]
+    assert new_key != old_key
+    client.cookies.clear()
+    assert (await client.get("/api/v1/auth/me", headers={"X-Api-Key": new_key})).status_code == 200

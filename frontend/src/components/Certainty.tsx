@@ -50,7 +50,13 @@ export function ArticleLinks({
 }) {
   const t = useTranslations("articles");
   const tc = useTranslations("common");
-  if (!article.doi_url && !article.fulltext_url && !article.pmid && !pdfHref) return null;
+  // spec 2026-12-06 §5 : seul un lien http(s) est affiché (garde XSS stockée,
+  // miroir de safe_fulltext_url côté backend).
+  const ftUrl =
+    article.fulltext_url?.startsWith("http://") || article.fulltext_url?.startsWith("https://")
+      ? article.fulltext_url
+      : null;
+  if (!article.doi_url && !ftUrl && !article.pmid && !pdfHref) return null;
   const cls = "text-primary hover:underline";
   return (
     <span className={`flex flex-wrap gap-x-3 text-xs ${className}`}>
@@ -79,8 +85,8 @@ export function ArticleLinks({
           PubMed ↗
         </a>
       ) : null}
-      {article.fulltext_url && (
-        <a href={article.fulltext_url} target="_blank" rel="noopener noreferrer" className={cls}>
+      {ftUrl && (
+        <a href={ftUrl} target="_blank" rel="noopener noreferrer" className={cls}>
           {t("openArticle")} ↗
         </a>
       )}

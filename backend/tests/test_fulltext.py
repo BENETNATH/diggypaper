@@ -738,6 +738,50 @@ async def test_search_fulltext_relaunch_for_one_article(
     assert r.json()["found"] is False and len(calls) == 3  # refresh seulement
 
 
+async def test_search_fulltext_annotator_403_article_unchanged(
+    client, session, researcher_user, do_login, monkeypatch
+):
+    """spec 2026-12-06 §1 (MD-1): la recherche automatique du texte intégral
+    réécrit les données de référence — réservé au responsable / admin comme le
+    dépôt manuel. Un annotateur reçoit 403 et aucune donnée n'est modifiée."""
+    from app.core.security import hash_password
+    from app.db.models import ProjectMember, ProjectMemberRole, User, UserRole
+
+    calls: list = []
+
+    async def fake_refresh(db, art, http):
+        calls.append("refresh")
+
+    async def fake_find(pmid, pmcid, doi, email, http, title=None):
+        calls.append("find")
+        return [], None, None, None
+
+    monkeypatch.setattr("app.fulltext.refresh_article_metadata", fake_refresh)
+    monkeypatch.setattr("app.fulltext.find_open_fulltext", fake_find)
+    project, art = await _lead_article(session, researcher_user, title=TITLE, abstract="A")
+    ann = User(
+        email="ann@lab.fr",
+        hashed_password=hash_password("annotator-pass-123"),
+        role=UserRole.RESEARCHER,
+        data_consent_given=True,
+    )
+    session.add(ann)
+    await session.commit()
+    session.add(
+        ProjectMember(
+            project_id=project.id, user_id=ann.id, role_in_project=ProjectMemberRole.ANNOTATOR
+        )
+    )
+    await session.commit()
+    before = _source_state(art)
+    await do_login("ann@lab.fr", "annotator-pass-123")
+    r = await client.post(f"/api/v1/projects/{project.id}/articles/{art.id}/fulltext/search")
+    assert r.status_code == 403
+    assert calls == []  # aucune recherche réseau déclenchée
+    await session.refresh(art)
+    assert _source_state(art) == before  # article inchangé
+
+
 async def test_bulk_pdf_matches_the_right_article(client, session, researcher_user, do_login):
     from app.db.models import Article
 

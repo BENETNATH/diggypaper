@@ -1,5 +1,7 @@
 """Reference list import: parsers (BibTeX, RIS, CSL, CSV, DOI/PMID) and resolution."""
 
+import time
+
 import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -87,6 +89,28 @@ def test_dedupe_merges():
     )
     assert len(out) == 1 and out[0]["pmid"] == "9" and out[0]["title"] == "T"
     assert clean_doi("doi:10.1001/X)") == "10.1001/x"
+
+
+def test_clean_doi_old_sici_form_still_recognized():
+    """spec 2026-12-06 §4: la forme ancienne <…::…> (SICI Wiley) reste reconnue
+    après le correctif de performance, comme aujourd'hui."""
+    sici = "10.1002/(SICI)1099-0658(200009)20:8<123::AID-PROP123>3.0.CO;2-#"
+    assert clean_doi(sici) == sici.lower()
+    # HTML/JATS : un < sans «::» termine toujours le DOI (comportement actuel).
+    assert clean_doi("<a>10.1000/abc</a>") == "10.1000/abc"
+
+
+def test_clean_doi_100k_chars_under_100ms():
+    """spec 2026-12-06 §4: une entrée de 100 000 caractères est traitée en
+    moins de 0,1 seconde — la branche SICI ne doit pas déclencher de
+    backtracking quadratique sur un crochet long sans «::»/«>»."""
+    # Crochet SICI invalide (pas de «>»), beaucoup de «::» : le pire cas du
+    # motif actuel (mesuré ~950 ms avant correctif, >1 s à 200k).
+    payload = "10.1234/<" + ("::" + "a" * 98) * 1000  # 100 009 caractères
+    assert len(payload) > 100_000
+    t0 = time.perf_counter()
+    clean_doi(payload)
+    assert time.perf_counter() - t0 < 0.1
 
 
 def _handler():

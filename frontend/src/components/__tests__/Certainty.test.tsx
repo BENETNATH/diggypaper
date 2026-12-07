@@ -57,4 +57,27 @@ describe("ArticleLinks — fiche identifier links (fix 2026-11-21)", () => {
     render(<ArticleLinks article={{}} pdfHref="/api/v1/projects/p1/articles/a1/pdf" />);
     expect(screen.getByRole("link", { name: "PDF ↗" })).toBeInTheDocument();
   });
+
+  it("fulltext_url javascript: → no link rendered (spec 2026-12-06 §5)", () => {
+    render(
+      <ArticleLinks
+        article={{
+          doi: "10.1/x",
+          doi_url: "https://doi.org/10.1/x",
+          fulltext_url: "javascript:alert(1)",
+        }}
+      />
+    );
+    expect(screen.queryByRole("link", { name: "openArticle ↗" })).toBeNull();
+    // le DOI reste affiché : seul le lien « Article en ligne » unsafe est retiré
+    expect(screen.getByRole("link", { name: "DOI ↗" })).toBeInTheDocument();
+  });
+
+  it("fulltext_url http(s) → the link renders (spec 2026-12-06 §5)", () => {
+    render(<ArticleLinks article={{ fulltext_url: "https://ft.example/a.pdf" }} />);
+    expect(screen.getByRole("link", { name: "openArticle ↗" })).toHaveAttribute(
+      "href",
+      "https://ft.example/a.pdf"
+    );
+  });
 });

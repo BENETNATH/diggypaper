@@ -58,16 +58,38 @@ celery_app.conf.update(
 )
 
 
-# --- Worker startup recovery --------------------------------------------------
+# --- Worker startup guard + recovery -----------------------------------------
+# spec 2026-12-06 §6: the worker refuses to start with dev secrets, like the
+# server (F5). ``worker_init`` is emitted in setup_instance BEFORE the bootsteps:
+# raising there aborts the startup.
+from celery.signals import worker_init, worker_ready  # noqa: E402
+
+_INTERRUPTED = "Interrupted by a server restart: please rerun the operation."
+_INGEST_QUEUE = "ingest"  # = app.tasks.INGEST_QUEUE (not imported: circular import)
+
+
+@worker_init.connect
+def _reject_dev_secrets(sender=None, **_kwargs) -> None:
+    """The worker encrypts/decrypts keys in the database: it must not run with
+    dev secrets (spec 2026-12-06 §6 — same fail-fast as the server, F5).
+
+    SystemExit, not the bare RuntimeError: celery's signal dispatch catches
+    ``Exception`` (its ``send`` is robust — receivers are logged, never fatal),
+    while SystemExit is a BaseException and really aborts ``celery worker``
+    startup here, before any bootstep runs."""
+    from app.core.config import get_settings, validate_settings
+
+    try:
+        validate_settings(get_settings())
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from None
+
+
 # A worker restart kills the tasks in flight: their jobs would stay "RUNNING"
 # forever and the UI would spin in the void. At startup, the ones that were
 # running are marked interrupted (PENDING jobs stay queued and will be processed).
 # Each worker only recovers the jobs of the queues it consumes: the other worker's
 # are still running (imports on « ingest », the rest on the default queue).
-from celery.signals import worker_ready  # noqa: E402
-
-_INTERRUPTED = "Interrupted by a server restart: please rerun the operation."
-_INGEST_QUEUE = "ingest"  # = app.tasks.INGEST_QUEUE (not imported: circular import)
 
 
 async def _release_projects(s, project_ids=None) -> None:
@@ -187,18 +209,7 @@ def _recover_interrupted_jobs(sender=None, **_kwargs) -> None:
     import asyncio
     import logging
 
-    from app.core.config import get_settings, validate_settings
-
     log = logging.getLogger(__name__)
-
-    # F5: same check as at API startup. The worker encrypts/decrypts keys in the
-    # database: it must not run with dev secrets. Never blocking (the API, which
-    # refuses to start, stays the reference) — an explicit log beats a traceback
-    # at the first decryption.
-    try:
-        validate_settings(get_settings())
-    except Exception as exc:  # noqa: BLE001
-        log.error("invalid secrets on the worker side: %s", exc)
 
     # Opt-out; otherwise each worker recovers the jobs of its own queues only.
     if os.environ.get("RECOVER_INTERRUPTED", "1").strip().lower() in {"0", "false", "no"}:

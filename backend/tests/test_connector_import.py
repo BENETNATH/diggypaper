@@ -305,6 +305,49 @@ async def test_import_cap_zero_is_unlimited(session, tmp_path, monkeypatch):
     assert result["truncated"] is False
 
 
+async def test_import_connector_refuses_non_http_fulltext_url(session, tmp_path, monkeypatch):
+    """spec 2026-12-06 §5 : l'adresse du texte intégral d'un import connecteur
+    est filtrée comme dans les autres imports — une adresse javascript: n'est
+    pas enregistrée (vector de XSS stocké dans le lien « Article en ligne »)."""
+    from app.tasks import vectorize
+
+    monkeypatch.setattr(vectorize.vectorize_task, "delay", lambda *a, **kw: None)
+    row = _nts_row(identifier="NTS-FR-XSS")
+    row["url"] = "javascript:alert(document.cookie)"
+    path = _write_csv(tmp_path / "xss.csv", [row])
+    project = Project(title="NTS")
+    session.add(project)
+    await session.commit()
+
+    result = await _import_connector(
+        str(project.id), "alures", str(path), job_id=None, session_factory=_factory(session)
+    )
+    assert result["imported"] == 1
+    art = (await session.execute(select(Article))).scalars().one()
+    assert art.fulltext_url is None
+
+
+async def test_import_connector_keeps_https_fulltext_url(session, tmp_path, monkeypatch):
+    """spec 2026-12-06 §5 : une adresse https:// est enregistrée (comportement
+    actuel conservé)."""
+    from app.tasks import vectorize
+
+    monkeypatch.setattr(vectorize.vectorize_task, "delay", lambda *a, **kw: None)
+    row = _nts_row(identifier="NTS-FR-HTTPS")
+    row["url"] = "https://example.org/fulltext.pdf"
+    path = _write_csv(tmp_path / "ok.csv", [row])
+    project = Project(title="NTS")
+    session.add(project)
+    await session.commit()
+
+    result = await _import_connector(
+        str(project.id), "alures", str(path), job_id=None, session_factory=_factory(session)
+    )
+    assert result["imported"] == 1
+    art = (await session.execute(select(Article))).scalars().one()
+    assert art.fulltext_url == "https://example.org/fulltext.pdf"
+
+
 def _factory(session):
     """Session factory bound to the test engine: new sessions on the same DB."""
     from sqlalchemy.ext.asyncio import async_sessionmaker

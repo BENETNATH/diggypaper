@@ -207,13 +207,16 @@ async def search_fulltext(
 ) -> dict:
     """Re-runs the full-text search of THIS article (open sources), after
     re-reading its PubMed record (a published preprint changes PMCID/DOI/title). A
-    manually deposited text is not overwritten. Returns ``{found, source, article}``."""
+    manually deposited text is not overwritten. Returns ``{found, source, article}``.
+    LEAD / ADMIN only (MD-1, spec 2026-12-06): the search rewrites the reference
+    data (title, identifiers, full text) — the same power as the manual deposit."""
     import httpx
 
     from app import fulltext as ft
     from app.settings.service import get_setting
 
     article = await _require_article(db, project_id, article_id, user)
+    await _require_lead_or_admin(db, project_id, user)
     email = (
         await get_setting(db, "contact_email")
         or await get_setting(db, "smtp_from_email")

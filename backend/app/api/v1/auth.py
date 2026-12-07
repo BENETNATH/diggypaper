@@ -353,6 +353,8 @@ async def change_password(
         raise HTTPException(status_code=403, detail=t(request.state.lang, "invalid_credentials"))
     user.hashed_password = await asyncio.to_thread(hash_password, payload.new_password)
     user.token_version = (user.token_version or 0) + 1  # cuts the other sessions
+    user.api_key_hash = None  # MD-3 (spec 2026-12-06): the key dies with the password
+    user.api_key_created_at = None
     await db.commit()
     # The token_version bump revoked this session's cookie too; re-issue a fresh
     # one so the acting user is not silently logged out.
@@ -381,8 +383,8 @@ class PasswordResetRequest(BaseModel):
 
 class PasswordResetConfirm(BaseModel):
     token: str
-    # same policy as register / change-password (422 otherwise).
-    new_password: str = Field(min_length=8)
+    # same policy as register / change-password (422 otherwise) — MD-2, spec 2026-12-06.
+    new_password: str = Field(min_length=12)
 
 
 @router.post(
@@ -451,6 +453,8 @@ async def password_reset_confirm(
         raise HTTPException(status_code=404, detail="invalid_token")
     user.hashed_password = await asyncio.to_thread(hash_password, payload.new_password)
     user.token_version = (user.token_version or 0) + 1  # cuts the other sessions
+    user.api_key_hash = None  # MD-3 (spec 2026-12-06): the reset changed the password
+    user.api_key_created_at = None
     reset.consumed_at = datetime.now(UTC)
     await db.commit()
     return {"detail": "ok"}
@@ -458,10 +462,13 @@ async def password_reset_confirm(
 
 @router.post("/logout", status_code=204)
 async def logout(request: Request, db: Annotated[AsyncSession, Depends(get_db)]) -> Response:
-    """Logout: revokes the JWT (token_version) and clears the httpOnly cookie."""
+    """Logout: revokes the JWT (token_version) and clears the httpOnly cookie.
+    MD-3 (spec 2026-12-06): the personal API key dies with the logout."""
     try:
         user = await _load_user(request, db)
         user.token_version = (user.token_version or 0) + 1
+        user.api_key_hash = None
+        user.api_key_created_at = None
         await db.commit()
     except HTTPException:
         pass  # already logged out / invalid token: just wipe the cookie

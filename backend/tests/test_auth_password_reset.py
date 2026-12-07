@@ -136,3 +136,23 @@ async def test_reset_confirm_short_password_422(client, researcher_user):
     """Same password policy as register: under 8 characters -> 422."""
     resp = await _confirm(client, "whatever", password="short")
     assert resp.status_code == 422
+
+
+async def test_reset_confirm_eight_chars_422(client, researcher_user):
+    """spec 2026-12-06 §2 (MD-2): la politique de 12 caractères partout —
+    l'ancien minimum de 8 caractères de la réinitialisation est refusé
+    (422, même erreur que les autres formulaires)."""
+    resp = await _confirm(client, "whatever", password="abcd1234")  # 8 caractères
+    assert resp.status_code == 422
+
+
+async def test_reset_confirm_twelve_chars_accepted(
+    client, session, researcher_user, mock_mailer, do_login
+):
+    """spec 2026-12-06 §2 (MD-2): 12 caractères sont acceptés (politique
+    identique à l'inscription et au changement de mot de passe)."""
+    await _request(client, "researcher@lab.fr")
+    token = _reset_token_from_email(mock_mailer)
+    resp = await _confirm(client, token, password="abcd1234abcd")  # 12 caractères
+    assert resp.status_code == 200
+    assert (await do_login("researcher@lab.fr", "abcd1234abcd", consent=True)).status_code == 200

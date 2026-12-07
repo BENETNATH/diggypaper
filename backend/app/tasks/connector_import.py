@@ -29,6 +29,7 @@ from app.connectors import get_connector
 from app.core.config import get_settings
 from app.db.base import DATABASE_URL, make_engine
 from app.db.models import Article, ImportJob, ImportJobStatus, Project, ProjectStatus
+from app.fulltext import safe_fulltext_url
 from app.pubmed import UNLIMITED
 from app.tasks import _already_ran, _finish_success, _record_failure
 
@@ -334,7 +335,9 @@ async def _import_file_into_job(
                     pub_year=record.get("pub_year"),
                     original_language=record.get("original_language") or "en",
                     fulltext_source=connector_code,
-                    fulltext_url=record.get("fulltext_url"),
+                    # spec 2026-12-06 §5: same filter as the other imports — only
+                    # http(s) survives (javascript: would be a stored-XSS vector).
+                    fulltext_url=safe_fulltext_url(record.get("fulltext_url")),
                     sections=record.get("sections") or None,
                     methods_text=record.get("methods_text") or None,
                 )
