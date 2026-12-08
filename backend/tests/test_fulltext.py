@@ -1009,6 +1009,20 @@ def test_strip_margin_linenumbers_non_monotone_kept():
     assert _strip_margin_linenumbers(lines) == lines
 
 
+def test_strip_margin_linenumbers_keeps_numbers_outside_the_sequence():
+    """A numbered preprint with a table: only the margin sequence goes, the table
+    values and a year alone on their line stay."""
+    from app.fulltext import _strip_margin_linenumbers
+
+    def numbered(first: int, last: int) -> list[str]:
+        return [x for n in range(first, last + 1) for x in (str(n), f"sentence {n}")]
+
+    table = ["Table 1", "Group", "120", "Control", "245", "Treated", "2020"]
+    lines = numbered(1, 12) + table + numbered(13, 24)
+    body = [f"sentence {n}" for n in range(1, 25)]
+    assert _strip_margin_linenumbers(lines) == body[:12] + table + body[12:]
+
+
 def test_strip_margin_linenumbers_idempotent():
     """Cas 5 : deux nettoyages consécutifs → identique."""
     from app.fulltext import _strip_margin_linenumbers

@@ -105,17 +105,24 @@ _MARGIN_NUM = re.compile(r"^\d{1,4}$")
 
 
 def _strip_margin_linenumbers(lines: list[str]) -> list[str]:
-    """Retire les numéros de ligne de marge isolés (72, 73, 74…) des pré-prints,
-    seulement si le document est visiblement numéroté : ≥ 10 lignes d'entiers purs
-    ET ≥ 8 % des lignes ET valeurs majoritairement croissantes (+1 ou +5 au moins
-    70 % du temps). Les lignes mixtes (« 72 the rats showed… ») ne sont jamais
-    touchées ; dans le doute, on conserve (spec 2026-12-07-preprint-linenumbers)."""
-    hits = [bool(_MARGIN_NUM.match(line.strip())) for line in lines]
-    values = [int(line.strip()) for line, hit in zip(lines, hits, strict=True) if hit]
-    steps = sum(1 for a, b in pairwise(values) if b - a in (1, 5))
-    if len(values) < 10 or len(values) < 0.08 * len(lines) or steps < 0.7 * (len(values) - 1):
+    """Strips the margin line numbers (72, 73, 74…) that preprints put on lines of
+    their own, only when the document is visibly numbered: ≥ 10 integer-only lines
+    AND ≥ 8 % of the lines AND mostly increasing values (+1 or +5 at least 70 % of
+    the time). Only an integer one step (+1/+5) away from the integer-only line
+    before or after it is stripped: a table value or a year alone on its line is
+    kept. Mixed lines ("72 the rats showed…") are never touched; when in doubt,
+    the text is kept (spec 2026-12-07-preprint-linenumbers)."""
+    hits = [i for i, line in enumerate(lines) if _MARGIN_NUM.match(line.strip())]
+    values = [int(lines[i].strip()) for i in hits]
+    in_step = [b - a in (1, 5) for a, b in pairwise(values)]
+    if len(values) < 10 or len(values) < 0.08 * len(lines) or sum(in_step) < 0.7 * len(in_step):
         return lines
-    return [line for line, hit in zip(lines, hits, strict=True) if not hit]
+    margin = {
+        i
+        for k, i in enumerate(hits)
+        if (k > 0 and in_step[k - 1]) or (k < len(in_step) and in_step[k])
+    }
+    return [line for i, line in enumerate(lines) if i not in margin]
 
 
 def pdf_to_sections(data) -> list[dict]:
