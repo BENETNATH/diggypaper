@@ -294,8 +294,8 @@ async def _import_file_into_job(
     cap = get_settings().import_max_articles
     if cap <= 0:
         cap = UNLIMITED  # 0 = unlimited, cf. app.pubmed._esearch_max (same env var)
-    # Identity / DOI / PMID préappel (même requête que ``_do_import``) : dédup
-    # des ré-imports de cette source + rattachement inter-sources par DOI
+    # Identities, DOIs and PMIDs already in the project (same query as ``_do_import``):
+    # dedup of this source's re-imports + cross-source DOI attachment
     # (spec 2026-12-04-istex-connector §3.6).
     rows = (
         await session.execute(
@@ -347,7 +347,7 @@ async def _import_file_into_job(
         doi = clean_doi(record.get("doi"))
         others = doi_owners.get(doi, set()) if doi else set()
         if others:
-            # DOI carried by an existing identity (archi § 3) : attachment to the
+            # DOI carried by an existing identity (archi § 3): attachment to the
             # row (empty fields filled, never overwritten) — no insertion.
             # Committed with the next chunk of inserts: a failed chunk rolls back
             # its attachments too.
@@ -362,7 +362,7 @@ async def _import_file_into_job(
             continue
         pmid = record.get("pmid")
         if pmid and pmid in pmid_owners:
-            pmid = None  # uq_articles_project_pmid : un PMID possédé n'est pas recopié
+            pmid = None  # uq_articles_project_pmid: an owned PMID is not copied
         try:
             batch.append(
                 Article(

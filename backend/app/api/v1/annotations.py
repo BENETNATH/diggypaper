@@ -208,7 +208,7 @@ async def search_fulltext(
     """Re-runs the full-text search of THIS article (open sources), after
     re-reading its PubMed record (a published preprint changes PMCID/DOI/title). A
     manually deposited text is not overwritten. Returns ``{found, source, article}``.
-    LEAD / ADMIN only (MD-1, spec 2026-12-06): the search rewrites the reference
+    LEAD / ADMIN only (spec 2026-12-06): the search rewrites the reference
     data (title, identifiers, full text) — the same power as the manual deposit."""
     import httpx
 

@@ -1,10 +1,10 @@
 """Tests for the iSTEX file connector (spec 2026-12-04-istex-connector.md).
 
 The tar.gz fixtures are built LOCALLY (tmp_path), frozen on the real schema
-observed on the example corpus `istex-50notices.tar.gz` (check C-1, plan v3
-§3.4): manifest.json at the root + one folder per notice named after its `_id`
-hash (40 hex) containing the homonymous `.json`. Zero network: the connector
-module imports stdlib only (asserted below), the API iSTEX channel is frozen.
+observed on the example corpus `istex-50notices.tar.gz` (spec
+2026-12-04-istex-connector §3.4): manifest.json at the root + one folder per
+notice named after its `_id` hash (40 hex) containing the homonymous `.json`.
+Zero network: the connector module imports stdlib only (asserted below).
 """
 
 import io
@@ -30,7 +30,7 @@ def _json_bytes(obj) -> bytes:
 
 
 def _notice(ark: str = ARK1, **overrides) -> dict:
-    """A complete iSTEX notice, on the C-1 schema (LODEX export)."""
+    """A complete iSTEX notice, on the export schema (LODEX)."""
     notice = {
         "_id": "0123456789abcdef" * 2 + "01234567",  # 40 hex
         "arkIstex": ark,
@@ -111,7 +111,7 @@ def _factory(session):
 
 
 def test_iter_records_maps_notices(tmp_path):
-    """The C-1 mapping, on the two date variants (year only / full date)."""
+    """The notice mapping, on the two date variants (year only / full date)."""
     n1 = _notice(
         pmid=None, publicationDate="2024-05-17", language=["fre"], doi=["10.1000/istex.deux"]
     )
@@ -162,7 +162,7 @@ def test_iter_records_skips_an_oversized_member(tmp_path, monkeypatch, caplog):
 
 def test_article_record_defaults():
     """Absent fields are tolerated (plan §3.4): no title → ARK, no language → "en",
-    "unknown" keeps the existing mapping behavior (raw label, _map_language m3)."""
+    "unknown" keeps the existing mapping behavior (raw label, like _map_language)."""
     record = article_record({"arkIstex": ARK1, "language": ["unknown"]})
     assert record is not None
     assert record["title"] == ARK1  # clean(title) or ARK (ALURES precedent)

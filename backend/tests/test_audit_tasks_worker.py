@@ -372,7 +372,7 @@ def test_every_task_module_is_in_celery_include():
 
 
 def test_worker_refuses_to_start_with_dev_secrets(monkeypatch):
-    """spec 2026-12-06 §6 : le worker, comme le serveur (F5), refuse de démarrer
+    """spec 2026-12-06 §6 : le worker, comme le serveur, refuse de démarrer
     avec des secrets de développement — le signal worker_init (émis avant les
     bootsteps) interrompt le démarrage (SystemExit : le dispatch celery avale
     les Exception, pas les BaseException)."""

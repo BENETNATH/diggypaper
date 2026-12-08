@@ -162,7 +162,7 @@ async def test_anonymize_nulls_api_key(client, session, researcher_user, do_logi
     assert (await client.get("/api/v1/auth/me", headers={"X-Api-Key": key})).status_code == 401
 
 
-# --- spec 2026-12-06 §3 (MD-3): la clé API suit le compte -------------------
+# --- spec 2026-12-06 §3: la clé API suit le compte ------------------------
 
 
 async def _change_password(client) -> httpx.Response:
@@ -219,7 +219,7 @@ async def test_logout_kills_api_key(client, researcher_user, do_login):
 
 
 async def test_regenerate_key_after_password_change(client, researcher_user, do_login):
-    """MD-3 : la personne régénère sa clé depuis la page prévue — après
+    """La personne régénère sa clé depuis la page prévue — après
     effacement par le changement de mot de passe, POST /me/api-key remarche."""
     await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
     old_key = (await client.post("/api/v1/auth/me/api-key")).json()["api_key"]

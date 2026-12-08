@@ -5,14 +5,14 @@ One `.json` member per notice = one corpus article. The archive is streamed
 non-`.json` members are ignored; a notice without ``arkIstex`` (no dedup
 identity) or an invalid `.json` member is skipped with a warning, never fatal.
 
-Schema frozen on the example corpus ``istex-50notices.tar.gz`` (check C-1,
-spec 2026-12-04-istex-connector §1): one folder per notice named after its
+Schema frozen on the example corpus ``istex-50notices.tar.gz`` (spec
+2026-12-04-istex-connector §1): one folder per notice named after its
 ``_id`` hash (40 hex) containing the homonymous ``.json``; ``doi``/``pmid``/
 ``language`` are LISTS of strings, ``author`` a list of ``{name, affiliations}``,
 ``publicationDate`` year-only in the example corpus.
 
 Zero network: stdlib only (``tarfile``/``json``/``logging``/``re``) — the
-iSTEX API channel is frozen (plan v3 §6), this connector imports archives the
+iSTEX API channel is out of scope, this connector imports archives the
 user downloaded from IStex Search.
 """
 
@@ -56,7 +56,7 @@ def _clean(value) -> str | None:
 
 def _first_of_list(value) -> str | None:
     """The first element of an iSTEX list field (``doi``, ``pmid``, ``language``);
-    None when absent or empty (the C-1 schema carries lists, not scalars)."""
+    None when absent or empty (the export carries lists, not scalars)."""
     if isinstance(value, list) and value:
         return _clean(value[0])
     return None

@@ -50,8 +50,8 @@ export function ArticleLinks({
 }) {
   const t = useTranslations("articles");
   const tc = useTranslations("common");
-  // spec 2026-12-06 §5 : seul un lien http(s) est affiché (garde XSS stockée,
-  // miroir de safe_fulltext_url côté backend).
+  // spec 2026-12-06 §5: only an http(s) link is rendered (stored-XSS guard,
+  // mirror of the backend's safe_fulltext_url).
   const ftUrl = /^https?:\/\//i.test(article.fulltext_url ?? "") ? article.fulltext_url : null;
   if (!article.doi_url && !ftUrl && !article.pmid && !pdfHref) return null;
   const cls = "text-primary hover:underline";

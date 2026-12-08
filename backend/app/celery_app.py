@@ -60,7 +60,7 @@ celery_app.conf.update(
 
 # --- Worker startup guard + recovery -----------------------------------------
 # spec 2026-12-06 §6: the worker refuses to start with dev secrets, like the
-# server (F5). ``worker_init`` is emitted in setup_instance BEFORE the bootsteps:
+# server. ``worker_init`` is emitted in setup_instance BEFORE the bootsteps:
 # raising there aborts the startup.
 from celery.signals import worker_init, worker_ready  # noqa: E402
 
@@ -71,7 +71,7 @@ _INGEST_QUEUE = "ingest"  # = app.tasks.INGEST_QUEUE (not imported: circular imp
 @worker_init.connect
 def _reject_dev_secrets(sender=None, **_kwargs) -> None:
     """The worker encrypts/decrypts keys in the database: it must not run with
-    dev secrets (spec 2026-12-06 §6 — same fail-fast as the server, F5).
+    dev secrets (spec 2026-12-06 §6 — same fail-fast as the server).
 
     SystemExit, not the bare RuntimeError: celery's signal dispatch catches
     ``Exception`` (its ``send`` is robust — receivers are logged, never fatal),

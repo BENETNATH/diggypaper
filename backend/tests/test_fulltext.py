@@ -741,7 +741,7 @@ async def test_search_fulltext_relaunch_for_one_article(
 async def test_search_fulltext_annotator_403_article_unchanged(
     client, session, researcher_user, do_login, monkeypatch
 ):
-    """spec 2026-12-06 §1 (MD-1): la recherche automatique du texte intégral
+    """spec 2026-12-06 §1 : la recherche automatique du texte intégral
     réécrit les données de référence — réservé au responsable / admin comme le
     dépôt manuel. Un annotateur reçoit 403 et aucune donnée n'est modifiée."""
     from app.core.security import hash_password
