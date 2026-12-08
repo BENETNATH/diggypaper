@@ -38,6 +38,10 @@ MANIFEST: dict = {
 }
 
 
+#: A notice is a few kilobytes; the bound keeps a crafted member (a gzip bomb
+#: expands ~1000:1) from being decompressed into memory by json.load.
+MAX_NOTICE_BYTES = 5 * 1024 * 1024
+
 #: ISO 639-2 (bibliographic and terminology forms) → the ISO 639-1 code the other
 #: sources store; any other code is kept as-is, like an unknown PubMed label.
 _LANGUAGES = {"eng": "en", "fre": "fr", "fra": "fr", "ger": "de", "deu": "de", "spa": "es"}
@@ -116,6 +120,11 @@ def iter_records(path: str) -> Iterator[dict]:
         try:
             for member in tar:
                 if not member.isfile() or not member.name.endswith(".json"):
+                    continue
+                if member.size > MAX_NOTICE_BYTES:
+                    logger.warning(
+                        "istex: member %s too large (%d bytes) — skipped", member.name, member.size
+                    )
                     continue
                 stream = tar.extractfile(member)
                 if stream is None:  # member vanished between listing and read

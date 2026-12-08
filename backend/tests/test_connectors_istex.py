@@ -148,6 +148,18 @@ def test_iter_records_skips_and_warns(tmp_path, caplog):
     assert "eeeeeeee" in warnings  # the ARK-less notice's name is in the warning
 
 
+def test_iter_records_skips_an_oversized_member(tmp_path, monkeypatch, caplog):
+    """A member larger than the per-notice bound is skipped before it is read (a
+    gzip bomb would otherwise be decompressed into memory by json.load)."""
+    monkeypatch.setattr("app.connectors.istex.MAX_NOTICE_BYTES", 2_000)
+    big = _notice(ark="ark:/67375/BIG", abstract="x" * 5_000)
+    path = _corpus_file(tmp_path, [_notice(), big])
+    with caplog.at_level(logging.WARNING, logger="app.connectors.istex"):
+        records = list(iter_records(str(path)))
+    assert [r["native_id"] for r in records] == [ARK1]
+    assert "too large" in caplog.text
+
+
 def test_article_record_defaults():
     """Absent fields are tolerated (plan §3.4): no title → ARK, no language → "en",
     "unknown" keeps the existing mapping behavior (raw label, _map_language m3)."""
