@@ -38,6 +38,11 @@ MANIFEST: dict = {
 }
 
 
+#: ISO 639-2 (bibliographic and terminology forms) → the ISO 639-1 code the other
+#: sources store; any other code is kept as-is, like an unknown PubMed label.
+_LANGUAGES = {"eng": "en", "fre": "fr", "fra": "fr", "ger": "de", "deu": "de", "spa": "es"}
+
+
 def _clean(value) -> str | None:
     if value is None:
         return None
@@ -51,6 +56,12 @@ def _first_of_list(value) -> str | None:
     if isinstance(value, list) and value:
         return _clean(value[0])
     return None
+
+
+def _language(code: str | None) -> str:
+    if not code:
+        return "en"
+    return _LANGUAGES.get(code.lower(), code)
 
 
 def _pub_date(value) -> tuple[str | None, int | None]:
@@ -85,8 +96,7 @@ def article_record(notice: dict) -> dict | None:
         "journal": _clean(host.get("title")) if isinstance(host, dict) else None,
         "pub_date": pub_date,
         "pub_year": pub_year,
-        # ISO 639-2 code kept raw: _map_language (m3) keeps an unknown label as-is.
-        "original_language": _first_of_list(notice.get("language")) or "en",
+        "original_language": _language(_first_of_list(notice.get("language"))),
         "doi": _first_of_list(notice.get("doi")),
         "pmid": _first_of_list(notice.get("pmid")),
         "pmcid": _first_of_list(notice.get("pmcid")),  # optional (absent from the example corpus)

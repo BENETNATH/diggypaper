@@ -126,14 +126,14 @@ def test_iter_records_maps_notices(tmp_path):
     assert first["journal"] == "Revue de test"
     assert first["pub_date"] == "1937"
     assert first["pub_year"] == 1937
-    assert first["original_language"] == "eng"
+    assert first["original_language"] == "en"  # ISO 639-2 → the ISO 639-1 of other sources
     assert first["doi"] == "10.1000/istex.un"
     assert first["pmid"] == "12345678"
     assert first["pmcid"] is None
     second = records[1]
     assert second["pub_date"] == "2024-05-17"  # YYYY-MM-DD: first 10 chars
     assert second["pub_year"] == 2024
-    assert second["original_language"] == "fre"
+    assert second["original_language"] == "fr"
     assert second["pmid"] is None
 
 
@@ -250,7 +250,7 @@ async def test_import_creates_articles(session, tmp_path):
     assert art.authors == ["Dupont Jean", "Untel Marie"]
     assert art.journal == "Revue de test"
     assert art.pub_year == 1937
-    assert art.original_language == "eng"
+    assert art.original_language == "en"
     job = (await session.execute(select(ImportJob))).scalars().one()
     assert job.status == ImportJobStatus.COMPLETED
     assert job.source == "istex"
