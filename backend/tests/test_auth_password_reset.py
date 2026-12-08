@@ -133,7 +133,7 @@ async def test_reset_confirm_consumed_token_404(client, session, researcher_user
 
 
 async def test_reset_confirm_short_password_422(client, researcher_user):
-    """Same password policy as register: under 8 characters -> 422."""
+    """Same password policy as register: under 12 characters -> 422."""
     resp = await _confirm(client, "whatever", password="short")
     assert resp.status_code == 422
 
