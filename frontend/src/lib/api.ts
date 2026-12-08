@@ -156,7 +156,7 @@ export interface ImportJob {
   task: string;
   kind?: "import" | "fulltext" | "references" | "citations" | "crate";
   source?: string | null; // queried database; null: references, crate, full text
-  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "PAUSED";
   query: string | null;
   result: Record<string, unknown> | null;
   error: string | null;
@@ -357,7 +357,7 @@ export interface BenchmarkRun {
   variants?: BenchmarkVariant[] | null;
   options?: { use_gold?: boolean; gold_examples?: number } | null;
   progress?: { done: number; total: number; model?: string; variant?: string } | null;
-  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "PAUSED";
   /** Failed predictions of the whole run (provider errors, invalid JSON). */
   errors_total?: number;
   created_at: string | null;
@@ -404,7 +404,7 @@ export interface InferenceJob {
   prefilter_model?: string | null;
   /** Snapshot of both stages (null: older analysis). */
   model_info?: { main: ModelSnapshot | null; prefilter: ModelSnapshot | null } | null;
-  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "PAUSED";
   /** Auto-name (YYMMDD-n) or user-chosen name; null for legacy runs. */
   name?: string | null;
   /** Fingerprint of the analysis definition (question + model + options). */
@@ -1318,6 +1318,26 @@ export const cancelImport = (projectId: string): Promise<unknown> =>
 
 export const cancelBenchmark = (projectId: string, runId: string): Promise<unknown> =>
   request(`/projects/${projectId}/benchmarks/${runId}/cancel`, { method: "POST" });
+
+// Pause / resume of a job (spec 2026-12-08-pause-reprise-jobs): lead only,
+// PAUSED keeps the progress; resume re-queues from the checkpoint.
+export const pauseImportJob = (projectId: string, jobId: string): Promise<unknown> =>
+  request(`/projects/${projectId}/import/jobs/${jobId}/pause`, { method: "POST" });
+
+export const resumeImportJob = (projectId: string, jobId: string): Promise<unknown> =>
+  request(`/projects/${projectId}/import/jobs/${jobId}/resume`, { method: "POST" });
+
+export const pauseInferenceJob = (projectId: string, jobId: string): Promise<unknown> =>
+  request(`/projects/${projectId}/inference/jobs/${jobId}/pause`, { method: "POST" });
+
+export const resumeInferenceJob = (projectId: string, jobId: string): Promise<unknown> =>
+  request(`/projects/${projectId}/inference/jobs/${jobId}/resume`, { method: "POST" });
+
+export const pauseBenchmark = (projectId: string, runId: string): Promise<unknown> =>
+  request(`/projects/${projectId}/benchmarks/${runId}/pause`, { method: "POST" });
+
+export const resumeBenchmark = (projectId: string, runId: string): Promise<unknown> =>
+  request(`/projects/${projectId}/benchmarks/${runId}/resume`, { method: "POST" });
 
 /** Relaunch a finished run (same configuration); the original stays in the history. */
 export const rerunBenchmark = (

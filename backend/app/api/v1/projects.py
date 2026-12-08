@@ -715,7 +715,14 @@ async def cancel_import(project_id: uuid.UUID, db: DbDep, user: UserDep) -> dict
             await db.execute(
                 select(ImportJob).where(
                     ImportJob.project_id == project_id,
-                    ImportJob.status.in_([ImportJobStatus.PENDING, ImportJobStatus.RUNNING]),
+                    # PAUSED aussi : annuler un job en pause est possible (R8).
+                    ImportJob.status.in_(
+                        [
+                            ImportJobStatus.PENDING,
+                            ImportJobStatus.RUNNING,
+                            ImportJobStatus.PAUSED,
+                        ]
+                    ),
                 )
             )
         )
@@ -744,6 +751,87 @@ async def cancel_import(project_id: uuid.UUID, db: DbDep, user: UserDep) -> dict
             logger.warning("import cancel: revoke failed for task %s", job.job_id, exc_info=True)
     assert project.status is not None  # server_default DRAFT
     return {"cancelled": len(jobs), "status": project.status.value}
+
+
+async def _pausable_import_job(
+    db: AsyncSession, project_id: uuid.UUID, job_id: uuid.UUID, user: User
+) -> ImportJob:
+    """Charge un job d'import pour pause/resume (spec 2026-12-08-pause-reprise-jobs
+    §5.1) : 404 job inconnu, 403 job d'un autre projet."""
+    await _require_project_member(db, project_id, user)
+    await _require_lead_or_admin(db, project_id, user)
+    job = await db.get(ImportJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    if job.project_id != project_id:
+        raise HTTPException(status_code=403, detail="job not in this project")
+    return job
+
+
+@router.post("/{project_id}/import/jobs/{job_id}/pause")
+async def pause_import_job(
+    project_id: uuid.UUID, job_id: uuid.UUID, db: DbDep, user: UserDep
+) -> dict:
+    """Met en pause un import (ou une recherche full-text) PENDING/RUNNING (R1) :
+    task Celery révoqué + projet relâché (même chemin que cancel_import, R2) —
+    sans quoi le resume heurterait le garde « project already PROCESSING ». Les
+    articles déjà importés sont conservés (un re-import déduplique, R3)."""
+    job = await _pausable_import_job(db, project_id, job_id, user)
+    if job.status not in (ImportJobStatus.PENDING, ImportJobStatus.RUNNING):
+        raise HTTPException(status_code=409, detail="job cannot be paused")
+    job.status = ImportJobStatus.PAUSED
+    await db.flush()
+    await _release_projects(db, [project_id])
+    await db.commit()
+    if job.job_id:
+        try:  # sync broker publish: off the event loop; best effort (job already PAUSED)
+            await asyncio.to_thread(celery_app.control.revoke, job.job_id, terminate=True)
+        except Exception:  # noqa: BLE001
+            logger.warning("import pause: revoke failed for task %s", job.job_id, exc_info=True)
+    return {"job_id": str(job.id), "status": job.status}
+
+
+@router.post(
+    "/{project_id}/import/jobs/{job_id}/resume",
+    dependencies=[Depends(_rate_limit_dependency("import", IMPORT_RATE_LIMIT))],
+)
+async def resume_import_job(
+    project_id: uuid.UUID, job_id: uuid.UUID, db: DbDep, user: UserDep
+) -> dict:
+    """Reprend un import en pause (R4) : re-queue du task d'origine avec les
+    paramètres exacts de ``resume_json`` + ``resume_job_id`` → le task réutilise
+    la MÊME ligne. R7 : resume_json absent (crate/connector/legacy) → 409
+    « not resumable ». R5 : gardes miroir du trigger (projet pas PROCESSING,
+    pas d'autre job actif, rate-limit). Risque hérité (R6) : broker down au
+    resume → job PENDING orphelin, exactement comme au trigger."""
+    project = await _require_project_member(db, project_id, user)
+    job = await _pausable_import_job(db, project_id, job_id, user)
+    if job.status != ImportJobStatus.PAUSED:
+        raise HTTPException(status_code=409, detail="job is not paused")
+    resume = job.resume_json
+    if not resume or resume.get("task") not in ("import_pubmed", "complete_fulltext"):
+        raise HTTPException(status_code=409, detail="job is not resumable")
+    if project.status == ProjectStatus.PROCESSING:
+        raise HTTPException(status_code=409, detail="import already in progress")
+    await _require_no_active_job(db, project.id)
+    job.status = ImportJobStatus.PENDING
+    await db.commit()
+    user_id = str(job.created_by) if job.created_by else None
+    if resume["task"] == "complete_fulltext":
+        complete_fulltext_task.delay(str(project.id), user_id=user_id, resume_job_id=str(job.id))
+    else:
+        import_pubmed_task.delay(
+            str(project.id),
+            resume.get("query") or "",
+            resume.get("refs"),
+            resume.get("options"),
+            date_from=date.fromisoformat(resume["date_from"]) if resume.get("date_from") else None,
+            date_to=date.fromisoformat(resume["date_to"]) if resume.get("date_to") else None,
+            source=resume.get("source") or "pubmed",
+            user_id=user_id,
+            resume_job_id=str(job.id),
+        )
+    return {"job_id": str(job.id), "status": job.status}
 
 
 @router.post(

@@ -29,7 +29,10 @@
     "status_COMPLETED": "Terminado",
     "status_FAILED": "Fallido",
     "kind_fulltext": "Texto íntegro",
-    "status_CANCELLED": "Cancelada"
+    "status_CANCELLED": "Cancelada",
+    "status_PAUSED": "En pausa",
+    "pause": "Pausa",
+    "resume": "Reanudar"
   },
   "activity": {
     "title": "Actividad reciente",

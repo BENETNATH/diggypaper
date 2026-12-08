@@ -186,8 +186,11 @@ async def _run_benchmark(
                 BenchmarkStatus.FAILED,
                 BenchmarkStatus.COMPLETED,
                 BenchmarkStatus.RUNNING,
+                BenchmarkStatus.PAUSED,
             ):
-                return {}  # stopped before starting, or redelivered
+                # Redelivery: stopped before starting, paused (resume re-queues it),
+                # closed, or already in flight in another process.
+                return {}
 
             locks: list[tuple[str, str]] = []  # (key, token) per local model
             redis_client = None
@@ -618,6 +621,30 @@ async def _do_benchmark(
     done_steps = 0
     results_payload = []
     ram_mb = 0.0
+    # Pause/resume (spec 2026-12-08-pause-reprise-jobs R4): the same run restarts
+    # from its checkpoint — predictions already computed for this run are skipped
+    # (no model call) and existing result rows are reused (no duplicates). Empty
+    # on a first pass: zero behaviour change.
+    existing_preds = {
+        (p.model_name, p.variant, p.article_id): p
+        for p in (
+            await session.execute(
+                select(BenchmarkPrediction).where(BenchmarkPrediction.benchmark_run_id == run.id)
+            )
+        )
+        .scalars()
+        .all()
+    }
+    existing_results = {
+        (r.model_name, r.variant): r
+        for r in (
+            await session.execute(
+                select(BenchmarkResult).where(BenchmarkResult.benchmark_run_id == run.id)
+            )
+        )
+        .scalars()
+        .all()
+    }
     for model in models:
         todo = variants
         by_variant: dict[str, dict] = {}
@@ -635,6 +662,21 @@ async def _do_benchmark(
             for article in lot:
                 if await _cancelled(session, run):
                     return {"cancelled": True, "models": len(results_payload)}
+                done = existing_preds.get((model.name, vname, article.id))
+                if done is not None:
+                    # Already computed before the pause: counted, skipped (no model
+                    # call); the original computation time is kept in total_time.
+                    preds[article.id] = done.decision_json or {}
+                    errors += bool(done.error)
+                    total_time += done.seconds or 0.0
+                    done_steps += 1
+                    run.progress = {
+                        "done": done_steps,
+                        "total": total_steps,
+                        "model": model.name,
+                        "variant": vname,
+                    }
+                    continue
                 if heartbeat is not None:
                     await heartbeat()  # keep the model locks alive during a long run
                 start = time.monotonic()
@@ -684,12 +726,18 @@ async def _do_benchmark(
                 await session.commit()
                 ram_mb = _peak_ram_mb()
             by_variant[vname] = preds
-            res = BenchmarkResult(
-                benchmark_run_id=run.id,
-                model_name=model.name,
-                variant=vname if len(variants) > 1 else None,
-                execution_time_seconds=total_time,
-            )
+            # Pause/resume (R4): an existing result row for this (model, variant)
+            # is reused (metrics recomputed below), not duplicated.
+            res = existing_results.get((model.name, vname if len(variants) > 1 else None))
+            if res is None:
+                res = BenchmarkResult(
+                    benchmark_run_id=run.id,
+                    model_name=model.name,
+                    variant=vname if len(variants) > 1 else None,
+                    execution_time_seconds=total_time,
+                )
+            else:
+                res.execution_time_seconds = total_time
             details: dict = {"articles": len(lot), "errors": errors}
             if gold:
                 scored = metrics.score(fields, preds, gold, exclude=set(example_ids))
@@ -743,12 +791,14 @@ async def _do_benchmark(
 
 
 async def _cancelled(session: AsyncSession, run: BenchmarkRun) -> bool:
-    """Stop requested from the UI (POST …/benchmarks/{id}/cancel: FAILED status in the database)."""
+    """Stop or pause requested from the UI (POST …/benchmarks/{id}/cancel → FAILED,
+    …/pause → PAUSED, spec 2026-12-08-pause-reprise-jobs R2): the run ends at the
+    next article boundary."""
     status = (
         await session.execute(select(BenchmarkRun.status).where(BenchmarkRun.id == run.id))
     ).scalar_one_or_none()
     await session.commit()  # no transaction left idle during the model call (migrations)
-    return status == BenchmarkStatus.FAILED
+    return status in (BenchmarkStatus.FAILED, BenchmarkStatus.PAUSED)
 
 
 async def _record_failure(session: AsyncSession, run: BenchmarkRun, exc: Exception) -> None:

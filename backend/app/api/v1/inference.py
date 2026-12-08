@@ -538,8 +538,13 @@ async def cancel_inference(project_id: uuid.UUID, db: DbDep, user: UserDep) -> d
                 select(InferenceJob)
                 .where(
                     InferenceJob.project_id == project_id,
+                    # PAUSED aussi : annuler un job en pause est possible (R8).
                     InferenceJob.status.in_(
-                        [InferenceJobStatus.PENDING, InferenceJobStatus.RUNNING]
+                        [
+                            InferenceJobStatus.PENDING,
+                            InferenceJobStatus.RUNNING,
+                            InferenceJobStatus.PAUSED,
+                        ]
                     ),
                 )
                 .order_by(InferenceJob.created_at.desc())
@@ -561,6 +566,73 @@ async def cancel_inference(project_id: uuid.UUID, db: DbDep, user: UserDep) -> d
     await db.commit()
     stats = await _job_prediction_stats(db, [job.id])
     return _job_payload(job, stats.get(job.id, (0, {})))
+
+
+async def _pausable_job(
+    db: AsyncSession, project_id: uuid.UUID, job_id: uuid.UUID, user: User
+) -> InferenceJob:
+    """Charge un job d'analyse pour pause/resume (spec 2026-12-08-pause-reprise-jobs
+    §5.1) : 404 job inconnu ou recherche blind (même garde que cancel, R8),
+    403 job d'un autre projet."""
+    await _require_project_member(db, project_id, user)
+    await _require_lead(db, project_id, user)
+    job = await db.get(InferenceJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    if job.project_id != project_id:
+        raise HTTPException(status_code=403, detail="job not in this project")
+    if await job_blind(db, job):
+        raise HTTPException(status_code=404, detail="search not found")
+    return job
+
+
+@router.post("/{project_id}/inference/jobs/{job_id}/pause")
+async def pause_inference_job(
+    project_id: uuid.UUID, job_id: uuid.UUID, db: DbDep, user: UserDep
+) -> dict:
+    """Met en pause une analyse PENDING/RUNNING (R1) : le worker s'arrête à la
+    frontière d'article suivante (même chemin que cancel, R2) ; les prédictions
+    déjà faites sont conservées (R3)."""
+    job = await _pausable_job(db, project_id, job_id, user)
+    if job.status not in (InferenceJobStatus.PENDING, InferenceJobStatus.RUNNING):
+        raise HTTPException(status_code=409, detail="job cannot be paused")
+    job.status = InferenceJobStatus.PAUSED
+    await db.commit()
+    return {"job_id": str(job.id), "status": job.status}
+
+
+@router.post(
+    "/{project_id}/inference/jobs/{job_id}/resume",
+    dependencies=[Depends(_rate_limit_dependency("inference", INFERENCE_RATE_LIMIT))],
+)
+async def resume_inference_job(
+    project_id: uuid.UUID, job_id: uuid.UUID, db: DbDep, user: UserDep
+) -> dict:
+    """Reprend une analyse en pause (R4) : le MÊME job est re-queue depuis son
+    checkpoint (resume_after = created_at s'il n'est pas déjà posé — mécanisme
+    existant du trigger resume). R5 : garde « une analyse à la fois » + rate-limit
+    miroir du trigger. Risque hérité (R6) : broker down au resume → job PENDING
+    orphelin, exactement comme au trigger."""
+    job = await _pausable_job(db, project_id, job_id, user)
+    if job.status != InferenceJobStatus.PAUSED:
+        raise HTTPException(status_code=409, detail="job is not paused")
+    active = (
+        await db.execute(
+            select(InferenceJob.id)
+            .where(
+                InferenceJob.project_id == project_id,
+                InferenceJob.status.in_([InferenceJobStatus.PENDING, InferenceJobStatus.RUNNING]),
+            )
+            .limit(1)
+        )
+    ).first()
+    if active is not None:
+        raise HTTPException(status_code=409, detail="inference already in progress")
+    job.resume_after = job.resume_after or job.created_at
+    job.status = InferenceJobStatus.PENDING
+    await db.commit()
+    inference_task.delay(str(job.id))
+    return {"job_id": str(job.id), "status": job.status}
 
 
 @router.get("/{project_id}/inference")

@@ -10,6 +10,8 @@ import {
   listModelsFull,
   cancelBenchmark,
   deleteBenchmark,
+  pauseBenchmark,
+  resumeBenchmark,
   rerunBenchmark,
   retryBenchmarkErrors,
   BenchmarkRun,
@@ -53,6 +55,8 @@ function BenchmarksContent() {
   const [concChoice, setConcChoice] = useState<string | null>(null);
 
   const hasActive = (runs ?? []).some((r) => r.status === "PENDING" || r.status === "RUNNING");
+  const isLead = isProjectLead(project, user);
+  const [pauseBusy, setPauseBusy] = useState(false);
 
   const load = useCallback(() => {
     return listBenchmarks(projectId)
@@ -88,6 +92,32 @@ function BenchmarksContent() {
   const [confirmBusy, setConfirmBusy] = useState(false);
   async function handleStop(runId: string) {
     setConfirm({ kind: "stop", runId });
+  }
+  /** Pause / resume d'un benchmark (spec 2026-12-08-pause-reprise-jobs) : lead
+   *  uniquement ; les prédictions déjà calculées sont sautées à la reprise. */
+  async function handlePauseRun(runId: string) {
+    setPauseBusy(true);
+    setError(null);
+    try {
+      await pauseBenchmark(projectId, runId);
+      await load();
+    } catch (err) {
+      setError(toError(err));
+    } finally {
+      setPauseBusy(false);
+    }
+  }
+  async function handleResumeRun(runId: string) {
+    setPauseBusy(true);
+    setError(null);
+    try {
+      await resumeBenchmark(projectId, runId);
+      await load();
+    } catch (err) {
+      setError(toError(err));
+    } finally {
+      setPauseBusy(false);
+    }
   }
   async function handleDelete(runId: string) {
     setConfirm({ kind: "delete", runId });
@@ -213,6 +243,10 @@ function BenchmarksContent() {
               onDelete={(id) => void handleDelete(id)}
               onRerun={(id) => void handleRerun(id)}
               onRetryErrors={(id) => void handleRetryErrors(id)}
+              isLead={isLead}
+              onPause={(id) => void handlePauseRun(id)}
+              onResume={(id) => void handleResumeRun(id)}
+              pauseBusy={pauseBusy}
               defaultOpen={run.id === runParam}
             />
           ))}

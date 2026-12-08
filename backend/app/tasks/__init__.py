@@ -196,6 +196,7 @@ def import_pubmed_task(
     date_to: date | None = None,
     source: str = "pubmed",
     user_id: str | None = None,
+    resume_job_id: str | None = None,
 ) -> dict:
     """Sync Celery wrapper: runs the async core in a dedicated thread (C1/C2).
 
@@ -225,6 +226,7 @@ def import_pubmed_task(
                     date_to=date_to,
                     source=source,
                     user_id=user_id,
+                    resume_job_id=resume_job_id,
                 )
             )
         except BaseException as exc:  # propagated to the main thread
@@ -254,6 +256,7 @@ async def _import_pubmed(
     adapter: SourceAdapter | None = None,
     source: str = "pubmed",
     user_id: str | None = None,
+    resume_job_id: str | None = None,
 ) -> dict:
     """Async core of the PubMed import (or, with ``refs``, of a references list).
 
@@ -264,6 +267,9 @@ async def _import_pubmed(
     - ``adapter`` (Phase 1): ``SourceAdapter`` contract; ``None`` → that of ``source`` in
       ``ADAPTERS`` (built in ``_do_import``). Not used by the refs/citations paths.
     - ``job_id``: Celery id of the task (persisted in import_jobs, M3).
+    - ``resume_job_id``: pause/resume (spec 2026-12-08-pause-reprise-jobs R4) —
+      the API re-queued an existing ImportJob row (PENDING): reuse it instead of
+      creating a new one; the row's ``resume_json`` holds the parameters above.
     - Project status semantics (m10): start → PROCESSING; success (including an
       empty corpus) → FROZEN; failure → DRAFT.
     - Partial error (one pmid fails) → log, continue, do not block.
@@ -299,19 +305,47 @@ async def _import_pubmed(
             # An import can complete an existing corpus: on failure we revert to it.
             previous = project.status
 
-            # M3: the job is persisted (query + status + result/error).
-            job = ImportJob(
-                project_id=project.id,
-                query=query,
-                source=None if refs is not None else source,
-                job_id=job_id,
-                kind=(options or {}).get("kind")
-                or ("references" if refs is not None else "import"),
-                created_by=uuid.UUID(user_id) if user_id else None,
-            )
-            session.add(job)
-            project.status = ProjectStatus.PROCESSING  # m10
-            await session.commit()  # job PENDING (server_default) + PROCESSING, atomically
+            if resume_job_id is not None:
+                # Pause/resume (spec 2026-12-08-pause-reprise-jobs R4): the API
+                # re-queued the SAME ImportJob row (PENDING + resume_job_id) —
+                # reuse it instead of creating a new one. Defensive: any other
+                # status (redelivery, race) → exit without touching anything.
+                job = await session.get(ImportJob, uuid.UUID(resume_job_id))
+                if (
+                    job is None
+                    or job.project_id != project.id
+                    or job.status not in (ImportJobStatus.PENDING, ImportJobStatus.PAUSED)
+                ):
+                    logger.warning("import resume: job %s not resumable", resume_job_id)
+                    return {}
+                job.job_id = job_id  # current Celery id
+                project.status = ProjectStatus.PROCESSING  # m10 (same commit as RUNNING)
+            else:
+                # M3: the job is persisted (query + status + result/error).
+                job = ImportJob(
+                    project_id=project.id,
+                    query=query,
+                    source=None if refs is not None else source,
+                    job_id=job_id,
+                    kind=(options or {}).get("kind")
+                    or ("references" if refs is not None else "import"),
+                    created_by=uuid.UUID(user_id) if user_id else None,
+                    # Re-queue parameters for pause/resume (R4): the exact task
+                    # arguments, written once at creation. Rows created elsewhere
+                    # (crate/connector) stay NULL → resume refused (R7).
+                    resume_json={
+                        "task": "import_pubmed",
+                        "query": query,
+                        "refs": refs,
+                        "options": options,
+                        "date_from": date_from.isoformat() if date_from else None,
+                        "date_to": date_to.isoformat() if date_to else None,
+                        "source": source,
+                    },
+                )
+                session.add(job)
+                project.status = ProjectStatus.PROCESSING  # m10
+                await session.commit()  # job PENDING (server_default) + PROCESSING, atomically
             job.status = ImportJobStatus.RUNNING
             job.result_json = {"phase": "searching"}
             await session.commit()
@@ -968,7 +1002,9 @@ async def _ids_without_fulltext(session: AsyncSession, project_id: uuid.UUID) ->
 
 
 @celery_app.task(name="diggypaper.complete_fulltext", queue=INGEST_QUEUE)
-def complete_fulltext_task(project_id: str, user_id: str | None = None) -> dict:
+def complete_fulltext_task(
+    project_id: str, user_id: str | None = None, resume_job_id: str | None = None
+) -> dict:
     """Sync Celery wrapper (same schema as the import): dedicated thread + asyncio.run."""
     job_id = current_task.request.id
     out: dict = {}
@@ -977,7 +1013,11 @@ def complete_fulltext_task(project_id: str, user_id: str | None = None) -> dict:
     def _run() -> None:
         nonlocal out, error
         try:
-            out = asyncio.run(_complete_fulltext(project_id, job_id=job_id, user_id=user_id))
+            out = asyncio.run(
+                _complete_fulltext(
+                    project_id, job_id=job_id, user_id=user_id, resume_job_id=resume_job_id
+                )
+            )
         except BaseException as exc:
             error = exc
 
@@ -995,6 +1035,7 @@ async def _complete_fulltext(
     http: httpx.AsyncClient | None = None,
     job_id=None,
     user_id: str | None = None,
+    resume_job_id: str | None = None,
 ) -> dict:
     """Seeks (open sources) the full text of the articles that do not have one."""
     session_factory = session_factory or _session_factory_override
@@ -1015,17 +1056,37 @@ async def _complete_fulltext(
                 or await get_setting(session, "smtp_from_email")
                 or "diggypaper@example.org"
             )
-            job = ImportJob(
-                project_id=project.id,
-                query="fulltext",
-                kind="fulltext",
-                job_id=job_id,
-                status=ImportJobStatus.RUNNING,
-                result_json={"phase": "fulltext", "done": 0, "total": 0, "found": 0},
-                created_by=uuid.UUID(user_id) if user_id else None,
-            )
-            session.add(job)
-            await session.commit()
+            if resume_job_id is not None:
+                # Pause/resume (spec 2026-12-08-pause-reprise-jobs R4): la ligne
+                # existe déjà (PENDING posé par l'API) — on la réutilise. Défensif :
+                # tout autre statut (redelivery, race) → sortie sans rien toucher.
+                job = await session.get(ImportJob, uuid.UUID(resume_job_id))
+                if (
+                    job is None
+                    or job.project_id != project.id
+                    or job.status not in (ImportJobStatus.PENDING, ImportJobStatus.PAUSED)
+                ):
+                    logger.warning("fulltext resume: job %s not resumable", resume_job_id)
+                    return {}
+                job.job_id = job_id
+                job.status = ImportJobStatus.RUNNING
+                job.result_json = {"phase": "fulltext", "done": 0, "total": 0, "found": 0}
+                await session.commit()
+            else:
+                job = ImportJob(
+                    project_id=project.id,
+                    query="fulltext",
+                    kind="fulltext",
+                    job_id=job_id,
+                    status=ImportJobStatus.RUNNING,
+                    result_json={"phase": "fulltext", "done": 0, "total": 0, "found": 0},
+                    created_by=uuid.UUID(user_id) if user_id else None,
+                    # Rejouabilité du resume (R4) : pas d'autres paramètres que
+                    # project_id — le task resscanne les full-texts manquants.
+                    resume_json={"task": "complete_fulltext"},
+                )
+                session.add(job)
+                await session.commit()
             await backfill_metadata(session, project.id, client)
             todo = await _ids_without_fulltext(session, project.id)
             found, sources = 0, {}

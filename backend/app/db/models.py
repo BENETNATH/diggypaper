@@ -59,6 +59,9 @@ class ImportJobStatus(enum.StrEnum):
     RUNNING = "RUNNING"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
+    # Mis en pause par le LEAD (spec 2026-12-08-pause-reprise-jobs) : reprise
+    # depuis le checkpoint via resume_json ; ni « en cours » ni terminal.
+    PAUSED = "PAUSED"
 
 
 class ProjectMemberRole(enum.StrEnum):
@@ -80,6 +83,9 @@ class BenchmarkStatus(enum.StrEnum):
     RUNNING = "RUNNING"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
+    # Mis en pause par le LEAD (spec 2026-12-08-pause-reprise-jobs) : les
+    # prédictions déjà calculées sont sautées à la reprise.
+    PAUSED = "PAUSED"
 
 
 class PromptType(enum.StrEnum):
@@ -866,6 +872,10 @@ class ImportJob(Base):
         _enum(ImportJobStatus), server_default="PENDING"
     )
     result_json: Mapped[dict | None] = mapped_column(JSONB)
+    # Re-queue parameters for pause/resume (spec 2026-12-08-pause-reprise-jobs R4):
+    # exact task arguments, written when the row is created. NULL = not re-runnable
+    # (crate/connector jobs, legacy rows) — pause stays possible, resume is refused.
+    resume_json: Mapped[dict | None] = mapped_column(JSONB)
     error: Mapped[str | None] = mapped_column(Text)
     # Launcher (activity log, spec 2026-11-03); NULL: jobs predating the feature.
     created_by: Mapped[uuid.UUID | None] = mapped_column(
@@ -888,6 +898,9 @@ class InferenceJobStatus(enum.StrEnum):
     RUNNING = "RUNNING"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
+    # Mis en pause par le LEAD (spec 2026-12-08-pause-reprise-jobs) : reprise
+    # via resume_after (les prédictions déjà faites sont sautées).
+    PAUSED = "PAUSED"
 
 
 class InferenceJob(Base):
