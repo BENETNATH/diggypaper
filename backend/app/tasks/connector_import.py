@@ -35,7 +35,13 @@ from app.db.models import Article, ImportJob, ImportJobStatus, Project, ProjectS
 from app.fulltext import safe_fulltext_url
 from app.pubmed import UNLIMITED
 from app.refimport import clean_doi
-from app.tasks import _already_ran, _finish_success, _link_doi_article, _record_failure
+from app.tasks import (
+    _already_ran,
+    _finish_success,
+    _link_doi_article,
+    _record_failure,
+    _sanitize_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -255,7 +261,7 @@ async def _batch_do_import(
             )
         except Exception as exc:
             logger.exception("connector batch file %d/%d failed: %s", i, n, name)
-            raise BatchFileError(f"fichier {i}/{n} ({name}) : {exc}") from exc
+            raise BatchFileError(f"fichier {i}/{n} ({name}) : {_sanitize_error(exc)}") from exc
         for key in ("imported", "failed", "duplicates", "total_count"):
             result[key] += counters[key]
         duplicates_doi += counters.get("duplicates_doi", 0)
@@ -343,12 +349,11 @@ async def _import_file_into_job(
         if others:
             # DOI carried by an existing identity (archi § 3) : attachment to the
             # row (empty fields filled, never overwritten) — no insertion.
+            # Committed with the next chunk of inserts: a failed chunk rolls back
+            # its attachments too.
             link_meta = dict(record) | {"language": record.get("original_language")}
-            link_meta.pop("pmcid", None)  # spec §3.6 : pas de pmcid/fulltext_url côté fichiers
-            if link_meta.get("pmid") and link_meta["pmid"] in pmid_owners:
-                link_meta["pmid"] = None  # PMID owned by another row: never copied
-            await _link_doi_article(session, project.id, link_meta, others, None, None)
-            await session.commit()  # persisté tout de suite (comme les progress de _do_import)
+            link_meta.pop("pmcid", None)  # spec §3.6: no pmcid/fulltext_url from files
+            await _link_doi_article(session, project.id, link_meta, others, pmid_owners, None, None)
             duplicates_doi += 1
             continue
         if doi and doi in import_dois:

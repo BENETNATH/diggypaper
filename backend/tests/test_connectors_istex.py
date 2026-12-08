@@ -366,6 +366,92 @@ async def test_pmid_collisions_are_not_copied(session, tmp_path):
     assert by_ark == {"ark:/67375/P1": None, "ark:/67375/P2": "222", "ark:/67375/P3": None}
 
 
+async def test_pmid_received_by_doi_link_is_not_reused(session, tmp_path):
+    """A DOI attachment hands its PMID to the existing row: a later notice of the
+    same file carrying that PMID without the DOI is imported without it, instead
+    of failing the whole job on uq_articles_project_pmid."""
+    project = Project(title="Istex")
+    session.add(project)
+    await session.commit()
+    session.add(
+        Article(
+            project_id=project.id,
+            source="pubmed",
+            native_id="999",
+            doi="10.1000/a",
+            title="Existant",
+            origin="pubmed",
+        )
+    )
+    await session.commit()
+    path = _corpus_file(
+        tmp_path,
+        [
+            _notice(ark="ark:/67375/L1", doi=["10.1000/a"], pmid=["555"]),  # linked by DOI
+            _notice(ark="ark:/67375/L2", doi=None, pmid=["555"]),
+        ],
+    )
+    result = await _import_connector(
+        str(project.id), "istex", str(path), job_id=None, session_factory=_factory(session)
+    )
+    assert result["imported"] == 1
+    assert result["duplicates_doi"] == 1
+    job = (await session.execute(select(ImportJob))).scalars().one()
+    assert job.status == ImportJobStatus.COMPLETED
+    pmids = {
+        (a.source, a.native_id): a.pmid
+        for a in (
+            await session.execute(select(Article).execution_options(populate_existing=True))
+        ).scalars()
+    }
+    assert pmids == {("pubmed", "999"): "555", ("istex", "ark:/67375/L2"): None}
+
+
+async def test_failed_chunk_rolls_back_its_doi_links(session, tmp_path, monkeypatch):
+    """A DOI attachment is committed with the chunk of inserts it belongs to: when
+    that chunk fails, the existing row is left as it was (no partial import)."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    project = Project(title="Istex", status=ProjectStatus.FROZEN)
+    session.add(project)
+    await session.commit()
+    session.add(
+        Article(
+            project_id=project.id,
+            source="pubmed",
+            native_id="999",
+            doi="10.1000/a",
+            title="Existant",
+            origin="pubmed",
+        )
+    )
+    await session.commit()
+    path = _corpus_file(
+        tmp_path,
+        [
+            _notice(ark="ark:/67375/L1", doi=["10.1000/a"], abstract="Résumé istex"),
+            _notice(ark="ark:/67375/L2", doi=["10.1000/b"]),
+        ],
+    )
+
+    def boom(self, instances):
+        raise RuntimeError("chunk insert failed")
+
+    monkeypatch.setattr(AsyncSession, "add_all", boom)
+    with pytest.raises(RuntimeError):
+        await _import_connector(
+            str(project.id), "istex", str(path), job_id=None, session_factory=_factory(session)
+        )
+    job = (await session.execute(select(ImportJob))).scalars().one()
+    assert job.status == ImportJobStatus.FAILED
+    rows = (
+        (await session.execute(select(Article).execution_options(populate_existing=True)))
+        .scalars()
+        .all()
+    )
+    assert [(a.native_id, a.abstract) for a in rows] == [("999", None)]
+
+
 async def test_same_doi_twice_in_one_archive(session, tmp_path):
     """A second record of the SAME import carrying an already-inserted DOI:
     skipped and counted (same semantics as _do_import's import_dois)."""
@@ -418,6 +504,29 @@ async def test_batch_two_archives_with_doi_link(session, tmp_path):
     job = (await session.execute(select(ImportJob))).scalars().one()
     assert job.status == ImportJobStatus.COMPLETED
     assert job.result_json["duplicates_doi"] == 1
+
+
+async def test_batch_failure_error_hides_the_sql(session, tmp_path, monkeypatch):
+    """The batch error (« fichier k/n (nom) : … ») goes through the same sanitizer
+    as the single-file path: no raw SQL in job.error."""
+    from sqlalchemy.exc import IntegrityError
+
+    project = Project(title="Istex")
+    session.add(project)
+    await session.commit()
+    path = _corpus_file(tmp_path, [_notice()], name="a.tar.gz")
+
+    async def failing(*args, **kwargs):
+        raise IntegrityError("INSERT INTO articles (pmid) VALUES (?)", ("555",), Exception("uq"))
+
+    monkeypatch.setattr("app.tasks.connector_import._import_file_into_job", failing)
+    with pytest.raises(Exception, match="fichier 1/1"):
+        await _import_connector_batch(
+            str(project.id), "istex", [str(path)], job_id=None, session_factory=_factory(session)
+        )
+    job = (await session.execute(select(ImportJob))).scalars().one()
+    assert job.status == ImportJobStatus.FAILED
+    assert job.error == "fichier 1/1 (a.tar.gz) : database error (Exception)"
 
 
 async def test_corrupt_archive_fails_job(session, tmp_path):

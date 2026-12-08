@@ -39,6 +39,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import insert as _pg_insert
 from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
+from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.celery_app import celery_app
@@ -126,11 +127,15 @@ def _sanitize_error(exc: BaseException) -> str:
     """C-1: clean error message for ``job.error`` + server log.
 
     - ``NCBIError`` → its message (already without URL or key).
+    - database error → its kind only: its text carries the SQL statement and the
+      row's parameters.
     - else → filtered ``str(exc)`` (``api_key=…`` masked by regex), truncated to 500
       characters (no raw traceback with the URL).
     """
     if isinstance(exc, NCBIError):
         return str(exc) or type(exc).__name__
+    if isinstance(exc, StatementError):
+        return f"database error ({type(exc.orig or exc).__name__})"
     message = _API_KEY_RE.sub("api_key=***", str(exc))
     return message[:500] or type(exc).__name__
 
@@ -451,13 +456,9 @@ async def _do_import(
                         others = pmid_owners.get(pmid, set()) - {identity}
                     if others:
                         # DOI carried by another existing identity (archi § 3): attachment to the
-                        # row (empty fields + full text if absent) — no duplicate. A PMID owned
-                        # by another row is not copied (uq_articles_project_pmid).
-                        link_meta = (
-                            meta | {"pmid": None} if meta.get("pmid") in pmid_owners else meta
-                        )
+                        # row (empty fields + full text if absent) — no duplicate.
                         await _link_doi_article(
-                            session, project.id, link_meta, others, client, adapter
+                            session, project.id, meta, others, pmid_owners, client, adapter
                         )
                         duplicates_doi += 1
                     elif not reimport and doi and doi in import_dois:
@@ -816,6 +817,7 @@ async def _link_doi_article(
     project_id: uuid.UUID,
     meta: dict,
     owners: set,
+    pmid_owners: dict[str, set],
     client: httpx.AsyncClient | None,
     adapter: SourceAdapter | None,
 ) -> None:
@@ -825,7 +827,11 @@ async def _link_doi_article(
     An existing non-empty value is never overwritten; the identity of the existing row
     (``source``/``native_id``/``origin``/``origin_ref``/``origin_seeds``) is intact;
     the full text is sought only if the row has none. ``client=None`` (file-connector
-    path, spec 2026-12-04 §3.6): no full-text lookup."""
+    path, spec 2026-12-04 §3.6): no full-text lookup.
+
+    A PMID already in ``pmid_owners`` is never copied (uq_articles_project_pmid); the
+    row's PMID is registered there, so a later record of the same import carrying it
+    is not inserted with it."""
     conds = [and_(Article.source == s, Article.native_id == n) for s, n in owners]
     row = (
         await session.execute(
@@ -839,8 +845,9 @@ async def _link_doi_article(
         return
     bib = _biblio(meta)
     bib.pop("pub_types")  # spec D3: completed fields, no pub_types
+    pmid = meta.get("pmid")
     fills = {
-        "pmid": meta.get("pmid"),
+        "pmid": None if pmid in pmid_owners else pmid,
         "pmcid": meta.get("pmcid"),
         "title": meta.get("title"),
         "abstract": meta.get("abstract"),
@@ -851,6 +858,8 @@ async def _link_doi_article(
     for col, val in fills.items():
         if val and not getattr(row, col):
             setattr(row, col, val)
+    if row.pmid:
+        pmid_owners.setdefault(row.pmid, set()).add((row.source, row.native_id))
     if not row.sections and client is not None:
         if ft := await _fulltext_for(meta, adapter, client):
             _apply_fulltext(row, ft)

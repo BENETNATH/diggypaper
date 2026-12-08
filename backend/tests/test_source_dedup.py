@@ -256,6 +256,22 @@ async def test_record_failure_after_failed_flush_still_marks_job_failed(engine):
         assert (await session.get(ImportJob, job.id)).status == ImportJobStatus.FAILED
 
 
+async def test_sanitize_error_hides_the_sql_of_a_database_error(engine):
+    """job.error is shown to the user: a database error keeps its kind, never the
+    SQL statement nor its parameters (article data)."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.tasks import _sanitize_error
+
+    project = await _make_project(engine, {"pmid": "9", "title": "t"})
+    async with _factory(engine)() as session:
+        session.add(Article(project_id=project.id, pmid="9", title="secret title"))
+        with pytest.raises(IntegrityError) as caught:
+            await session.flush()
+    message = _sanitize_error(caught.value)
+    assert message == "database error (IntegrityError)"
+
+
 @pytest.mark.parametrize("held_doi", ["10.1000/a", "10.1000/old"])
 async def test_reimport_of_present_identity_is_plain_reimport(engine, held_doi):
     """Re-importing an identity already in the project never counts as a DOI duplicate,
