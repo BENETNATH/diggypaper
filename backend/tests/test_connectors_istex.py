@@ -261,7 +261,10 @@ async def test_import_creates_articles(session, tmp_path):
 
 
 async def test_reimport_deduplicates_on_ark(session, tmp_path):
-    notices = [_notice(), _notice(ark="ark:/67375/AAA-BBBB-2", doi=["10.1000/deux"])]
+    notices = [
+        _notice(),
+        _notice(ark="ark:/67375/AAA-BBBB-2", doi=["10.1000/deux"], pmid=None),
+    ]  # pmid=None : le PMID par défaut serait un doublon K3 — ce test porte la dédup ARK
     first_path = _corpus_file(tmp_path, notices, name="c1.tar.gz")
     second_path = _corpus_file(tmp_path, notices, name="c2.tar.gz")  # the same archive, re-uploaded
     project = Project(title="Istex")
@@ -330,9 +333,11 @@ async def test_doi_link_cross_source(session, tmp_path):
     assert row.pub_year == 2020
 
 
-async def test_pmid_collisions_are_not_copied(session, tmp_path):
-    """uq_articles_project_pmid: a PMID owned by another row (existing or
-    earlier in the same file) is not copied — the record is still imported."""
+async def test_pmid_collisions_are_not_copied(session, tmp_path, caplog):
+    """uq_articles_project_pmid (audit K3 2026-12-08) : un PMID déjà possédé
+    (ligne existante en base, ou notice plus tôt dans le même fichier) n'est
+    jamais ré-inséré — la notice qui le porte est SAUTÉE et journalisée ; les
+    notices libres sont importées."""
     project = Project(title="Istex")
     session.add(project)
     await session.commit()
@@ -350,20 +355,115 @@ async def test_pmid_collisions_are_not_copied(session, tmp_path):
     path = _corpus_file(
         tmp_path,
         [
-            _notice(ark="ark:/67375/P1", doi=None, pmid=["111"]),  # owned by the pubmed row
-            _notice(ark="ark:/67375/P2", doi=None, pmid=["222"]),  # free: copied
-            _notice(ark="ark:/67375/P3", doi=None, pmid=["222"]),  # carried by P2 in this file
+            _notice(ark="ark:/67375/P1", doi=None, pmid=["111"]),  # possédé par la ligne pubmed
+            _notice(ark="ark:/67375/P2", doi=None, pmid=["222"]),  # libre : importée
+            _notice(ark="ark:/67375/P3", doi=None, pmid=["222"]),  # porté par P2 dans ce fichier
         ],
     )
-    result = await _import_connector(
-        str(project.id), "istex", str(path), job_id=None, session_factory=_factory(session)
-    )
-    assert result["imported"] == 3  # no IntegrityError, no failed record
+    with caplog.at_level(logging.WARNING, logger="app.tasks.connector_import"):
+        result = await _import_connector(
+            str(project.id), "istex", str(path), job_id=None, session_factory=_factory(session)
+        )
+    assert result["imported"] == 1  # P2 seulement — pas d'IntegrityError, pas de failed
+    assert result["duplicates"] == 2  # P1 + P3 sautées (PMID possédés)
+    assert result["failed"] == 0
+    warnings = " | ".join(r.getMessage() for r in caplog.records)
+    assert "111" in warnings and "222" in warnings
     by_ark = {
         a.native_id: a.pmid
         for a in (await session.execute(select(Article).where(Article.source == "istex"))).scalars()
     }
-    assert by_ark == {"ark:/67375/P1": None, "ark:/67375/P2": "222", "ark:/67375/P3": None}
+    assert by_ark == {"ark:/67375/P2": "222"}  # P1/P3 non insérées
+
+
+async def test_doi_attach_copies_pmid_then_same_pmid_record_skipped(session, tmp_path, caplog):
+    """Audit K3 (a) : une notice rattachée par DOI recopie son PMID libre sur la
+    ligne existante ; la notice ultérieure du MÊME fichier portant ce PMID est
+    sautée et journalisée — pas d'IntegrityError (uq_articles_project_pmid), rien
+    d'inséré de partiel, la fin du lot reste cohérente."""
+    project = Project(title="Istex")
+    session.add(project)
+    await session.commit()
+    session.add(
+        Article(
+            project_id=project.id,
+            source="crossref",
+            native_id="10.1000/k3-shared",
+            doi="10.1000/k3-shared",
+            title="Existant sans PMID",
+            origin="crossref",
+        )
+    )
+    await session.commit()
+    path = _corpus_file(
+        tmp_path,
+        [
+            _notice(ark="ark:/67375/K3A", doi=["10.1000/k3-shared"], pmid=["777001"]),
+            _notice(ark="ark:/67375/K3B", doi=None, pmid=["777001"]),  # même PMID, déjà porté
+            _notice(ark="ark:/67375/K3C", doi=None, pmid=["777002"]),  # libre : importée
+        ],
+    )
+    with caplog.at_level(logging.WARNING, logger="app.tasks.connector_import"):
+        result = await _import_connector(
+            str(project.id), "istex", str(path), job_id=None, session_factory=_factory(session)
+        )
+    assert result["imported"] == 1  # K3C seulement
+    assert result["duplicates"] == 1  # K3B sautée (PMID possédé par la ligne rattachée)
+    assert result["duplicates_doi"] == 1  # K3A rattachée
+    assert result["failed"] == 0
+    warnings = " | ".join(r.getMessage() for r in caplog.records)
+    assert "777001" in warnings  # le PMID sauté est journalisé
+    assert "ark:/67375/K3B" in warnings  # avec la référence de la notice
+    articles = (await session.execute(select(Article))).scalars().all()
+    assert len(articles) == 2  # la ligne existante (PMID recopié) + K3C, rien de partiel
+    row = next(a for a in articles if a.source == "crossref")
+    assert row.pmid == "777001"  # le rattachement DOI a recopié le PMID libre
+    k3c = next(a for a in articles if a.native_id == "ark:/67375/K3C")
+    assert k3c.pmid == "777002"
+
+
+async def test_record_with_pmid_already_in_db_is_skipped_and_counted(session, tmp_path, caplog):
+    """Audit K3 (b) : un lot dont 1 PMID existe déjà en base — pas d'IntegrityError,
+    compteurs exacts : la notice au PMID possédé est sautée (journalisée), les
+    autres importées."""
+    project = Project(title="Istex")
+    session.add(project)
+    await session.commit()
+    session.add(
+        Article(
+            project_id=project.id,
+            source="pubmed",
+            native_id="999001",
+            pmid="999001",
+            title="Existant",
+            origin="pubmed",
+        )
+    )
+    await session.commit()
+    path = _corpus_file(
+        tmp_path,
+        [
+            _notice(ark="ark:/67375/K3D", doi=None, pmid=["999001"]),  # possédé en base
+            _notice(ark="ark:/67375/K3E", doi=None, pmid=None),  # libre
+            _notice(ark="ark:/67375/K3F", doi=None, pmid=["888001"]),  # libre
+        ],
+    )
+    with caplog.at_level(logging.WARNING, logger="app.tasks.connector_import"):
+        result = await _import_connector(
+            str(project.id), "istex", str(path), job_id=None, session_factory=_factory(session)
+        )
+    assert result["imported"] == 2  # K3E + K3F
+    assert result["duplicates"] == 1  # K3D sautée = « skippés = 1 »
+    assert result["failed"] == 0
+    job = (await session.execute(select(ImportJob))).scalars().one()
+    assert job.status == ImportJobStatus.COMPLETED
+    warnings = " | ".join(r.getMessage() for r in caplog.records)
+    assert "999001" in warnings and "ark:/67375/K3D" in warnings
+    by_ark = {
+        a.native_id: a.pmid
+        for a in (await session.execute(select(Article).where(Article.source == "istex"))).scalars()
+    }
+    assert by_ark == {"ark:/67375/K3E": None, "ark:/67375/K3F": "888001"}
 
 
 async def test_same_doi_twice_in_one_archive(session, tmp_path):
@@ -408,7 +508,11 @@ async def test_batch_two_archives_with_doi_link(session, tmp_path):
     a = _corpus_file(
         tmp_path, [_notice(ark="ark:/67375/BA", doi=["10.1000/batch"])], name="a.tar.gz"
     )
-    b = _corpus_file(tmp_path, [_notice(ark="ark:/67375/BB", doi=["10.1000/bb"])], name="b.tar.gz")
+    b = _corpus_file(
+        tmp_path,
+        [_notice(ark="ark:/67375/BB", doi=["10.1000/bb"], pmid=None)],
+        name="b.tar.gz",
+    )  # pmid=None : le PMID par défaut serait recopié sur W1 par le rattachement de A
 
     result = await _import_connector_batch(
         str(project.id), "istex", [str(a), str(b)], job_id=None, session_factory=_factory(session)

@@ -9,6 +9,9 @@ by ``_finish_success`` (incremental: already-embedded sections are skipped).
 
 Dedup: identity (source, native_id) — a re-imported record is skipped
 (neither imported nor failed), exactly like a re-imported PMID. A record
+carrying a PMID already owned in the project (database, earlier record of the
+same file, or copied by a DOI attachment) is skipped and logged (audit K3
+2026-12-08) — never re-inserted (uq_articles_project_pmid). A record
 carrying a DOI owned by an existing identity of ANOTHER record is attached
 to that row instead of inserted (spec 2026-12-04-istex-connector §3.6):
 empty fields filled, never overwritten, ``duplicates_doi`` counted.
@@ -347,8 +350,14 @@ async def _import_file_into_job(
             link_meta.pop("pmcid", None)  # spec §3.6 : pas de pmcid/fulltext_url côté fichiers
             if link_meta.get("pmid") and link_meta["pmid"] in pmid_owners:
                 link_meta["pmid"] = None  # PMID owned by another row: never copied
-            await _link_doi_article(session, project.id, link_meta, others, None, None)
+            applied = await _link_doi_article(session, project.id, link_meta, others, None, None)
             await session.commit()  # persisté tout de suite (comme les progress de _do_import)
+            if applied:
+                # Audit K3 (2026-12-08) : le PMID libre recopié sur la ligne
+                # rattachée est possédé dès maintenant — sans cet enregistrement
+                # pmid_owners est périmé et une notice ultérieure du fichier le
+                # ré-insère (uq_articles_project_pmid → IntegrityError, lot perdu).
+                pmid_owners.setdefault(applied, set()).add((connector_code, native_id))
             duplicates_doi += 1
             continue
         if doi and doi in import_dois:
@@ -357,7 +366,18 @@ async def _import_file_into_job(
             continue
         pmid = record.get("pmid")
         if pmid and pmid in pmid_owners:
-            pmid = None  # uq_articles_project_pmid : un PMID possédé n'est pas recopié
+            # Audit K3 (2026-12-08) : PMID déjà possédé (base, notice plus tôt
+            # dans ce fichier, ou recopié par un rattachement) — la notice est
+            # SAUTÉE et journalisée, jamais ré-insérée (uq_articles_project_pmid).
+            logger.warning(
+                "connector import: PMID %s already owned in project %s — record %s/%s skipped",
+                pmid,
+                project.id,
+                connector_code,
+                native_id,
+            )
+            duplicates += 1
+            continue
         try:
             batch.append(
                 Article(

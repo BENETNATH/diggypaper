@@ -818,14 +818,18 @@ async def _link_doi_article(
     owners: set,
     client: httpx.AsyncClient | None,
     adapter: SourceAdapter | None,
-) -> None:
+) -> str | None:
     """DOI attachment (archi § 3): the incoming record fills the EMPTY fields of the
     existing row (first by ``Article.id`` among the identities carrying the DOI).
 
     An existing non-empty value is never overwritten; the identity of the existing row
     (``source``/``native_id``/``origin``/``origin_ref``/``origin_seeds``) is intact;
     the full text is sought only if the row has none. ``client=None`` (file-connector
-    path, spec 2026-12-04 §3.6): no full-text lookup."""
+    path, spec 2026-12-04 §3.6): no full-text lookup.
+
+    Returns the PMID copied onto the row (``None`` when none was filled): callers
+    must consider it owned from now on (uq_articles_project_pmid — audit K3
+    2026-12-08)."""
     conds = [and_(Article.source == s, Article.native_id == n) for s, n in owners]
     row = (
         await session.execute(
@@ -836,7 +840,7 @@ async def _link_doi_article(
         )
     ).scalar_one_or_none()
     if row is None:
-        return
+        return None
     bib = _biblio(meta)
     bib.pop("pub_types")  # spec D3: completed fields, no pub_types
     fills = {
@@ -848,12 +852,16 @@ async def _link_doi_article(
         "original_language": _map_language(meta.get("language")),
         "fulltext_note": meta.get("fulltext_note"),  # D2: set if empty, never overridden
     }
+    applied: str | None = None
     for col, val in fills.items():
         if val and not getattr(row, col):
             setattr(row, col, val)
+            if col == "pmid":
+                applied = val
     if not row.sections and client is not None:
         if ft := await _fulltext_for(meta, adapter, client):
             _apply_fulltext(row, ft)
+    return applied
 
 
 async def _finish_success(

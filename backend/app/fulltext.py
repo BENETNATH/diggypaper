@@ -109,27 +109,82 @@ def _strip_margin_linenumbers(lines: list[str]) -> list[str]:
     seulement si le document est visiblement numéroté : ≥ 10 lignes d'entiers purs
     ET ≥ 8 % des lignes ET valeurs majoritairement croissantes (+1 ou +5 au moins
     70 % du temps). Les lignes mixtes (« 72 the rats showed… ») ne sont jamais
-    touchées ; dans le doute, on conserve (spec 2026-12-07-preprint-linenumbers)."""
+    touchées ; dans le doute, on conserve (spec 2026-12-07-preprint-linenumbers).
+
+    Audit K3 (2026-12-08) : parmi les entiers purs, seul celui qui prolonge la
+    progression (+1/+5 depuis la dernière valeur retirée) est un numéro de marge
+    — un nombre seul qui interrompt la progression (« 120 » d'un tableau) est
+    conservé. Limite connue : un nombre de donnée tombant pile sur la progression
+    est indissociable d'un numéro de marge."""
     hits = [bool(_MARGIN_NUM.match(line.strip())) for line in lines]
     values = [int(line.strip()) for line, hit in zip(lines, hits, strict=True) if hit]
     steps = sum(1 for a, b in pairwise(values) if b - a in (1, 5))
     if len(values) < 10 or len(values) < 0.08 * len(lines) or steps < 0.7 * (len(values) - 1):
         return lines
-    return [line for line, hit in zip(lines, hits, strict=True) if not hit]
+    drop = [False] * len(lines)
+    last: int | None = None
+    for i, (line, hit) in enumerate(zip(lines, hits, strict=True)):
+        if not hit:
+            continue
+        value = int(line.strip())
+        if last is not None and value - last not in (1, 5):
+            continue  # nombre seul hors progression : donnée, conservée
+        drop[i] = True  # numéro de marge (prolonge la progression) : retiré
+        last = value
+    return [line for line, gone in zip(lines, drop, strict=True) if not gone]
+
+
+def _strip_page_furniture(pages: list[list[str]]) -> list[str]:
+    """Retire les numéros de page en header/footer (audit K3 2026-12-08) : un
+    entier pur en première ou dernière ligne d'une page n'est effacé que si le
+    motif se répète sur ≥ 2 pages avec une progression +1/+5 (≥ 70 %) — et
+    jamais la première ni la dernière ligne du corpus tout entier. Les pages
+    d'une seule ligne et les nombres isolés en milieu de page (« 42 » d'un
+    tableau, « -1 ») sont conservés : dans le doute, on conserve."""
+    if len(pages) < 2:
+        return [line for page in pages for line in page]
+
+    def edge_values(take) -> list[int | None]:
+        out: list[int | None] = []
+        for page in pages:
+            line = take(page).strip() if page else ""
+            out.append(int(line) if _MARGIN_NUM.match(line) else None)
+        return out
+
+    def pattern_ok(values: list[int | None]) -> bool:
+        vals = [v for v in values if v is not None]
+        if len(vals) < 2:
+            return False
+        steps = sum(1 for a, b in pairwise(vals) if b - a in (1, 5))
+        return steps >= 0.7 * (len(vals) - 1)
+
+    headers = edge_values(lambda page: page[0])
+    footers = edge_values(lambda page: page[-1])
+    header_ok, footer_ok = pattern_ok(headers), pattern_ok(footers)
+    flat: list[str] = []
+    for i, page in enumerate(pages):
+        if len(page) >= 2:
+            if header_ok and headers[i] is not None and i != 0:
+                page = page[1:]  # jamais en début de corpus
+            if footer_ok and footers[i] is not None and i != len(pages) - 1:
+                page = page[:-1]  # jamais en fin de corpus
+        flat += page
+    return flat
 
 
 def pdf_to_sections(data) -> list[dict]:
     """PDF text (bytes or an open PdfReader) → [{title, kind, text}] split at the
-    usual headings (IMRaD); margin line numbers of preprints are stripped
-    (_strip_margin_linenumbers, spec 2026-12-07)."""
+    usual headings (IMRaD); header/footer page numbers and margin line numbers of
+    preprints are stripped (_strip_page_furniture per page, then
+    _strip_margin_linenumbers — specs 2026-12-07 + audit K3 2026-12-08)."""
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(data)) if isinstance(data, bytes) else data
-    lines: list[str] = []
+    pages: list[list[str]] = []
     for page in reader.pages[:MAX_PDF_PAGES]:
         # NUL is forbidden in Postgres JSONB ("unsupported Unicode escape sequence")
-        lines += (page.extract_text() or "").replace("\x00", "").splitlines()
-    return text_to_sections(_strip_margin_linenumbers(lines))
+        pages.append((page.extract_text() or "").replace("\x00", "").splitlines())
+    return text_to_sections(_strip_margin_linenumbers(_strip_page_furniture(pages)))
 
 
 def pdf_sections_and_pages(data: bytes) -> tuple[list[dict], int]:
