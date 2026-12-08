@@ -8,7 +8,10 @@ success, restored status on failure; vectorization of the project is chained
 by ``_finish_success`` (incremental: already-embedded sections are skipped).
 
 Dedup: identity (source, native_id) — a re-imported record is skipped
-(neither imported nor failed), exactly like a re-imported PMID.
+(neither imported nor failed), exactly like a re-imported PMID. A record
+carrying a DOI owned by an existing identity of ANOTHER record is attached
+to that row instead of inserted (spec 2026-12-04-istex-connector §3.6):
+empty fields filled, never overwritten, ``duplicates_doi`` counted.
 """
 
 from __future__ import annotations
@@ -31,7 +34,8 @@ from app.db.base import DATABASE_URL, make_engine
 from app.db.models import Article, ImportJob, ImportJobStatus, Project, ProjectStatus
 from app.fulltext import safe_fulltext_url
 from app.pubmed import UNLIMITED
-from app.tasks import _already_ran, _finish_success, _record_failure
+from app.refimport import clean_doi
+from app.tasks import _already_ran, _finish_success, _link_doi_article, _record_failure
 
 logger = logging.getLogger(__name__)
 
@@ -237,6 +241,7 @@ async def _batch_do_import(
         "total_count": 0,
         "truncated": False,
     }
+    duplicates_doi = 0
     for i, file_path in enumerate(file_paths, start=1):
         name = Path(file_path).name
         try:
@@ -253,9 +258,12 @@ async def _batch_do_import(
             raise BatchFileError(f"fichier {i}/{n} ({name}) : {exc}") from exc
         for key in ("imported", "failed", "duplicates", "total_count"):
             result[key] += counters[key]
+        duplicates_doi += counters.get("duplicates_doi", 0)
         result["truncated"] = result["truncated"] or counters["truncated"]
     # R5: the final result keeps the position of the (last) file processed.
     result |= {"file_index": n, "file_count": n, "file_name": Path(file_paths[-1]).name}
+    if duplicates_doi:
+        result["duplicates_doi"] = duplicates_doi
     return await _finish_success(session, project, job, result)
 
 
@@ -280,23 +288,33 @@ async def _import_file_into_job(
     cap = get_settings().import_max_articles
     if cap <= 0:
         cap = UNLIMITED  # 0 = unlimited, cf. app.pubmed._esearch_max (same env var)
-    present = {
-        nid
-        for (nid,) in (
-            await session.execute(
-                select(Article.native_id).where(
-                    Article.project_id == project.id, Article.source == connector_code
-                )
+    # Identity / DOI / PMID préappel (même requête que ``_do_import``) : dédup
+    # des ré-imports de cette source + rattachement inter-sources par DOI
+    # (spec 2026-12-04-istex-connector §3.6).
+    rows = (
+        await session.execute(
+            select(Article.source, Article.native_id, Article.doi, Article.pmid).where(
+                Article.project_id == project.id
             )
-        ).all()
-        if nid
-    }
+        )
+    ).all()
+    present = {nid for src, nid, _doi, _pmid in rows if src == connector_code and nid}
+    doi_owners: dict[str, set] = {}
+    pmid_owners: dict[str, set] = {}
+    for src, nid, doi, pmid in rows:
+        if key := clean_doi(doi):
+            doi_owners.setdefault(key, set()).add((src, nid))
+        if pmid:
+            pmid_owners.setdefault(pmid, set()).add((src, nid))
 
     # First pass over the same iterator: the file's record count (the progress
     # bar's done/total, R5 — the connector streams, there is no header count).
     total = sum(1 for _ in iter_records(connector_code, file_path))
-    imported = failed = done = duplicates = 0
+    imported = failed = done = duplicates = duplicates_doi = 0
     truncated = False
+    # DOIs carried by a record of THIS file: a second one is skipped (attachment
+    # only targets existing rows), same semantics as ``_do_import``.
+    import_dois: set[str] = set()
     batch: list[Article] = []
 
     async def progress() -> None:
@@ -320,6 +338,26 @@ async def _import_file_into_job(
         if not native_id or native_id in present:
             duplicates += 1
             continue
+        doi = clean_doi(record.get("doi"))
+        others = doi_owners.get(doi, set()) if doi else set()
+        if others:
+            # DOI carried by an existing identity (archi § 3) : attachment to the
+            # row (empty fields filled, never overwritten) — no insertion.
+            link_meta = dict(record) | {"language": record.get("original_language")}
+            link_meta.pop("pmcid", None)  # spec §3.6 : pas de pmcid/fulltext_url côté fichiers
+            if link_meta.get("pmid") and link_meta["pmid"] in pmid_owners:
+                link_meta["pmid"] = None  # PMID owned by another row: never copied
+            await _link_doi_article(session, project.id, link_meta, others, None, None)
+            await session.commit()  # persisté tout de suite (comme les progress de _do_import)
+            duplicates_doi += 1
+            continue
+        if doi and doi in import_dois:
+            # A record of this same import already carries the DOI: skip.
+            duplicates_doi += 1
+            continue
+        pmid = record.get("pmid")
+        if pmid and pmid in pmid_owners:
+            pmid = None  # uq_articles_project_pmid : un PMID possédé n'est pas recopié
         try:
             batch.append(
                 Article(
@@ -333,6 +371,10 @@ async def _import_file_into_job(
                     journal=record.get("journal"),
                     pub_date=record.get("pub_date"),
                     pub_year=record.get("pub_year"),
+                    doi=doi,
+                    pmid=pmid,
+                    pmcid=record.get("pmcid"),
+                    authors=record.get("authors") or None,
                     original_language=record.get("original_language") or "en",
                     fulltext_source=connector_code,
                     # spec 2026-12-06 §5: same filter as the other imports — only
@@ -343,6 +385,10 @@ async def _import_file_into_job(
                 )
             )
             present.add(native_id)
+            if doi:
+                import_dois.add(doi)
+            if pmid:
+                pmid_owners.setdefault(pmid, set()).add((connector_code, native_id))
             imported += 1
         except Exception:
             logger.exception("connector record failed: %s %s", connector_code, native_id)
@@ -363,4 +409,4 @@ async def _import_file_into_job(
         "duplicates": duplicates,
         "total_count": done,
         "truncated": truncated,
-    }
+    } | ({"duplicates_doi": duplicates_doi} if duplicates_doi else {})

@@ -27,6 +27,13 @@ describe("sourceLabel", () => {
     expect(sourceLabel("openalex", "W190488077", "x")).toBe("OpenAlex W190488077");
   });
 
+  it("ISTEX (connecteur corpus .tar.gz) : nom propre + identifiant ARK", () => {
+    expect(sourceName("istex")).toBe("ISTEX");
+    expect(sourceLabel("istex", "ark:/67375/6GQ-QWTLTF8R-6", "x")).toBe(
+      "ISTEX ark:/67375/6GQ-QWTLTF8R-6",
+    );
+  });
+
   it("source inconnue (phases suivantes) : code brut + identifiant", () => {
     expect(sourceLabel("medline", "t-0000", "x")).toBe("medline t-0000");
     expect(sourceLabel("medline", null, "x")).toBe("medline");

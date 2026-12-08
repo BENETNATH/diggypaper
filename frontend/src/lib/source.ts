@@ -7,6 +7,7 @@ const NAMES: Record<string, string> = {
   openalex: "OpenAlex",
   hal: "HAL",
   crossref: "Crossref",
+  istex: "ISTEX",
 };
 const ID_KINDS: Record<string, string> = { pubmed: "PMID", crossref: "DOI" };
 

@@ -816,7 +816,7 @@ async def _link_doi_article(
     project_id: uuid.UUID,
     meta: dict,
     owners: set,
-    client: httpx.AsyncClient,
+    client: httpx.AsyncClient | None,
     adapter: SourceAdapter | None,
 ) -> None:
     """DOI attachment (archi § 3): the incoming record fills the EMPTY fields of the
@@ -824,7 +824,8 @@ async def _link_doi_article(
 
     An existing non-empty value is never overwritten; the identity of the existing row
     (``source``/``native_id``/``origin``/``origin_ref``/``origin_seeds``) is intact;
-    the full text is sought only if the row has none."""
+    the full text is sought only if the row has none. ``client=None`` (file-connector
+    path, spec 2026-12-04 §3.6): no full-text lookup."""
     conds = [and_(Article.source == s, Article.native_id == n) for s, n in owners]
     row = (
         await session.execute(
@@ -850,8 +851,9 @@ async def _link_doi_article(
     for col, val in fills.items():
         if val and not getattr(row, col):
             setattr(row, col, val)
-    if not row.sections and (ft := await _fulltext_for(meta, adapter, client)):
-        _apply_fulltext(row, ft)
+    if not row.sections and client is not None:
+        if ft := await _fulltext_for(meta, adapter, client):
+            _apply_fulltext(row, ft)
 
 
 async def _finish_success(

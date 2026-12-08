@@ -11,8 +11,9 @@ article). Each module of this package exposes exactly two things:
   normalized article records. Recognized keys (all optional except
   ``native_id`` and ``title``): ``native_id``, ``title``, ``abstract``,
   ``journal``, ``pub_date`` (ISO ``YYYY-MM-DD``), ``pub_year``,
-  ``original_language``, ``fulltext_url``, ``sections``
-  (``[{"title", "kind", "text"}]``, cf. app.fulltext.text_to_sections),
+  ``original_language``, ``doi``/``pmid``/``pmcid`` (cross-source DOI
+  attachment + columns), ``authors`` (``[str]``), ``fulltext_url``,
+  ``sections`` (``[{"title", "kind", "text"}]``, cf. app.fulltext.text_to_sections),
   ``methods_text``.
 
 The generic pipeline (``app.tasks.connector_import``) owns everything else:
@@ -31,7 +32,7 @@ from importlib import import_module
 from typing import Any
 
 #: Module names of this package that are active connectors, in UI order.
-CONNECTOR_MODULES: list[str] = ["alures"]
+CONNECTOR_MODULES: list[str] = ["alures", "istex"]
 
 
 class ConnectorError(ValueError):
