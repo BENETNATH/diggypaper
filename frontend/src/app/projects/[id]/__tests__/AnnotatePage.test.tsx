@@ -280,3 +280,37 @@ describe("AnnotatePage — confirmation error stays inline (bug 2026-12-01)", ()
     expect(screen.getByText("Titre", { selector: "h1" })).toBeInTheDocument();
   });
 });
+
+// The full-text search and the PDF deposit answer 403 to an annotator: the
+// buttons are only offered to the project lead (or an instance administrator).
+describe("AnnotatePage — full-text actions follow the project role", () => {
+  const searchButton = { name: "Relancer la recherche du texte intégral" };
+
+  it.each([
+    ["search mode", true, "article=a1&queue=review&search=s1"],
+    ["corpus mode", false, "article=a1"],
+  ])("%s: an annotator gets neither the search nor the PDF deposit", async (_mode, hasCorpora, url) => {
+    mockHasCorpora = hasCorpora;
+    mockUrlParams = url;
+    (api.getOverview as jest.Mock).mockResolvedValue({ articles: 82 });
+    (api.listProjects as jest.Mock).mockResolvedValue([{ id: "p1", role_in_project: "ANNOTATOR" }]);
+    render(<AnnotatePage />);
+    expect(await screen.findByText("Titre", { selector: "h1" })).toBeInTheDocument();
+    await waitFor(() => expect(api.listProjects).toHaveBeenCalled());
+    expect(screen.queryByRole("button", searchButton)).not.toBeInTheDocument();
+    expect(screen.queryByText("Remplacer par un PDF")).not.toBeInTheDocument();
+  });
+
+  it("search mode: the lead gets both actions", async () => {
+    render(<AnnotatePage />);
+    expect(await screen.findByRole("button", searchButton)).toBeInTheDocument();
+    expect(screen.getByText("Remplacer par un PDF")).toBeInTheDocument();
+  });
+
+  it("an instance administrator gets them without a project role", async () => {
+    mockUseAuth.mockReturnValue({ user: { role: "ADMIN" }, loading: false });
+    (api.listProjects as jest.Mock).mockResolvedValue([]);
+    render(<AnnotatePage />);
+    expect(await screen.findByRole("button", searchButton)).toBeInTheDocument();
+  });
+});

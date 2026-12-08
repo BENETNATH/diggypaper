@@ -19,7 +19,7 @@ import { articlesStoreKey, withSearch } from "@/lib/search";
 import { useSearchId, useSearches } from "@/lib/useSearch";
 import { useApiError } from "@/lib/errorMsg";
 import { useAuth } from "@/lib/auth";
-import { roleFromList } from "@/lib/role";
+import { isProjectLead, roleFromList } from "@/lib/role";
 import { EmptyState } from "@/components/ui/Feedback";
 import {
   Article,
@@ -104,8 +104,8 @@ export default function AnnotatePage() {
   const [goldBusy, setGoldBusy] = useState(false);
   const [goldNote, setGoldNote] = useState<string | null>(null);
 
-  // S1 (spec R2): no corpus at all — the role comes from the project list, the article
-  // count from the overview (the search-scoped calls below would 404).
+  // S1 (spec R2): no corpus at all — the article count comes from the overview (the
+  // search-scoped calls below would 404).
   useEffect(() => {
     if (!noCorpora) return;
     let active = true;
@@ -114,15 +114,23 @@ export default function AnnotatePage() {
         if (active) setArticleCount(o.articles);
       })
       .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [noCorpora, projectId]);
+
+  // The role comes from the project list (getProject 404s on a corpus-less project).
+  useEffect(() => {
+    let active = true;
     roleFromList(projectId)
       .then((r) => {
-        if (active) setIsLead(r === "LEAD" || user?.role === "ADMIN");
+        if (active) setIsLead(isProjectLead({ role_in_project: r }, user));
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [noCorpora, projectId, user]);
+  }, [projectId, user]);
 
   // Queue of the project's articles: used to open the first, then to chain through them.
   useEffect(() => {
@@ -458,31 +466,33 @@ export default function AnnotatePage() {
                       : t("abstractOnlyNote")}
                 </p>
               )}
-              <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
-                {!article.fulltext_source ||
-                !["upload", "ocr", "pdf:upload"].includes(article.fulltext_source) ? (
-                  <button
-                    type="button"
-                    className="font-medium text-primary hover:underline disabled:opacity-50"
-                    disabled={searching || pdfBusy}
-                    onClick={() => void handleSearch()}
-                  >
-                    {searching ? t("searching") : t("searchFulltext")}
-                  </button>
-                ) : null}
-                <label className="cursor-pointer rounded font-medium text-primary hover:underline focus-within:ring-2 focus-within:ring-focus">
-                  {pdfBusy ? t("pdfBusy") : article.has_fulltext ? t("replacePdf") : t("addPdf")}
-                  <input
-                    type="file"
-                    accept="application/pdf"
-                    className="sr-only"
-                    disabled={pdfBusy || searching}
-                    onChange={(e) => void handlePdf(e.target.files?.[0])}
-                  />
-                </label>
-                {searchNote && <span className="text-muted">{searchNote}</span>}
-                {pdfError && <span className="text-danger">{pdfError}</span>}
-              </div>
+              {isLead && (
+                <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
+                  {!article.fulltext_source ||
+                  !["upload", "ocr", "pdf:upload"].includes(article.fulltext_source) ? (
+                    <button
+                      type="button"
+                      className="font-medium text-primary hover:underline disabled:opacity-50"
+                      disabled={searching || pdfBusy}
+                      onClick={() => void handleSearch()}
+                    >
+                      {searching ? t("searching") : t("searchFulltext")}
+                    </button>
+                  ) : null}
+                  <label className="cursor-pointer rounded font-medium text-primary hover:underline focus-within:ring-2 focus-within:ring-focus">
+                    {pdfBusy ? t("pdfBusy") : article.has_fulltext ? t("replacePdf") : t("addPdf")}
+                    <input
+                      type="file"
+                      accept="application/pdf"
+                      className="sr-only"
+                      disabled={pdfBusy || searching}
+                      onChange={(e) => void handlePdf(e.target.files?.[0])}
+                    />
+                  </label>
+                  {searchNote && <span className="text-muted">{searchNote}</span>}
+                  {pdfError && <span className="text-danger">{pdfError}</span>}
+                </div>
+              )}
             </div>
             <EvidenceHighlighter
               text={article.text ?? article.methods_text ?? ""}
@@ -663,30 +673,32 @@ export default function AnnotatePage() {
                       : t("abstractOnlyNote")}
                 </p>
               )}
-              <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
-                {!article.fulltext_source || !["upload", "ocr", "pdf:upload"].includes(article.fulltext_source) ? (
-                  <button
-                    type="button"
-                    className="font-medium text-primary hover:underline disabled:opacity-50"
-                    disabled={searching || pdfBusy}
-                    onClick={() => void handleSearch()}
-                  >
-                    {searching ? t("searching") : t("searchFulltext")}
-                  </button>
-                ) : null}
-                <label className="cursor-pointer rounded font-medium text-primary hover:underline focus-within:ring-2 focus-within:ring-focus">
-                  {pdfBusy ? t("pdfBusy") : article.has_fulltext ? t("replacePdf") : t("addPdf")}
-                  <input
-                    type="file"
-                    accept="application/pdf"
-                    className="sr-only"
-                    disabled={pdfBusy || searching}
-                    onChange={(e) => void handlePdf(e.target.files?.[0])}
-                  />
-                </label>
-                {searchNote && <span className="text-muted">{searchNote}</span>}
-                {pdfError && <span className="text-danger">{pdfError}</span>}
-              </div>
+              {isLead && (
+                <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
+                  {!article.fulltext_source || !["upload", "ocr", "pdf:upload"].includes(article.fulltext_source) ? (
+                    <button
+                      type="button"
+                      className="font-medium text-primary hover:underline disabled:opacity-50"
+                      disabled={searching || pdfBusy}
+                      onClick={() => void handleSearch()}
+                    >
+                      {searching ? t("searching") : t("searchFulltext")}
+                    </button>
+                  ) : null}
+                  <label className="cursor-pointer rounded font-medium text-primary hover:underline focus-within:ring-2 focus-within:ring-focus">
+                    {pdfBusy ? t("pdfBusy") : article.has_fulltext ? t("replacePdf") : t("addPdf")}
+                    <input
+                      type="file"
+                      accept="application/pdf"
+                      className="sr-only"
+                      disabled={pdfBusy || searching}
+                      onChange={(e) => void handlePdf(e.target.files?.[0])}
+                    />
+                  </label>
+                  {searchNote && <span className="text-muted">{searchNote}</span>}
+                  {pdfError && <span className="text-danger">{pdfError}</span>}
+                </div>
+              )}
             </div>
             {shownPrediction && splitEvidence(shownPrediction.evidence_quotes).all.length === 0 && (
               <p className="mb-2 rounded bg-surface-muted p-2 text-xs text-muted">{t("noEvidence")}</p>
