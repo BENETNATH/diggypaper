@@ -52,10 +52,7 @@ export function ArticleLinks({
   const tc = useTranslations("common");
   // spec 2026-12-06 §5 : seul un lien http(s) est affiché (garde XSS stockée,
   // miroir de safe_fulltext_url côté backend).
-  const ftUrl =
-    article.fulltext_url?.startsWith("http://") || article.fulltext_url?.startsWith("https://")
-      ? article.fulltext_url
-      : null;
+  const ftUrl = /^https?:\/\//i.test(article.fulltext_url ?? "") ? article.fulltext_url : null;
   if (!article.doi_url && !ftUrl && !article.pmid && !pdfHref) return null;
   const cls = "text-primary hover:underline";
   return (

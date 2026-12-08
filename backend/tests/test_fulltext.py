@@ -941,7 +941,9 @@ def test_safe_fulltext_url_rejects_non_http_schemes():
 
     assert safe_fulltext_url("https://source.org/x.pdf") == "https://source.org/x.pdf"
     assert safe_fulltext_url("http://source.org/x.pdf") == "http://source.org/x.pdf"
+    assert safe_fulltext_url("HTTPS://source.org/x.pdf") == "HTTPS://source.org/x.pdf"
     assert safe_fulltext_url("javascript:alert(1)") is None
+    assert safe_fulltext_url(" javascript:alert(1)") is None
     assert safe_fulltext_url("data:text/html,x") is None
     assert safe_fulltext_url(None) is None
     assert safe_fulltext_url("") is None

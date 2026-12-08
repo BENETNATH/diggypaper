@@ -73,6 +73,14 @@ describe("ArticleLinks — fiche identifier links (fix 2026-11-21)", () => {
     expect(screen.getByRole("link", { name: "DOI ↗" })).toBeInTheDocument();
   });
 
+  it("fulltext_url with an upper-case scheme → the link renders, like the backend keeps it", () => {
+    render(<ArticleLinks article={{ fulltext_url: "HTTPS://ft.example/a.pdf" }} />);
+    expect(screen.getByRole("link", { name: "openArticle ↗" })).toHaveAttribute(
+      "href",
+      "HTTPS://ft.example/a.pdf"
+    );
+  });
+
   it("fulltext_url http(s) → the link renders (spec 2026-12-06 §5)", () => {
     render(<ArticleLinks article={{ fulltext_url: "https://ft.example/a.pdf" }} />);
     expect(screen.getByRole("link", { name: "openArticle ↗" })).toHaveAttribute(

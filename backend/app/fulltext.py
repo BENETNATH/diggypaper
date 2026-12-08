@@ -369,7 +369,7 @@ def match_scores(sections: list[dict], candidates: list[tuple]) -> list[tuple[fl
 def safe_fulltext_url(url: str | None) -> str | None:
     """Only http(s) links are stored: any other scheme (e.g. javascript:) would be
     a stored-XSS vector in the article link rendered by the frontend."""
-    return url if url and url.startswith(("http://", "https://")) else None
+    return url if url and url.lower().startswith(("http://", "https://")) else None
 
 
 async def _apply_fulltext(
