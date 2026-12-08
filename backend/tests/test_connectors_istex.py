@@ -146,6 +146,7 @@ def test_iter_records_skips_and_warns(tmp_path, caplog):
     warnings = " | ".join(r.getMessage() for r in caplog.records)
     assert "ffffffff" in warnings  # the invalid member's name is in the warning
     assert "eeeeeeee" in warnings  # the ARK-less notice's name is in the warning
+    assert "manifest.json" not in warnings  # the archive's manifest is not a notice
 
 
 def test_iter_records_skips_an_oversized_member(tmp_path, monkeypatch, caplog):

@@ -121,6 +121,8 @@ def iter_records(path: str) -> Iterator[dict]:
             for member in tar:
                 if not member.isfile() or not member.name.endswith(".json"):
                     continue
+                if member.name == "manifest.json":  # the archive's description, not a notice
+                    continue
                 if member.size > MAX_NOTICE_BYTES:
                     logger.warning(
                         "istex: member %s too large (%d bytes) — skipped", member.name, member.size
