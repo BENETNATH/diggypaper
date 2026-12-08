@@ -39,3 +39,5 @@ backups/
 specs/
 2026-11-02_DRIFT_REPORT.md
 .superpowers/
+# artefacts locaux d'agents (rapports d'audit)
+audit-findings/
