@@ -415,6 +415,7 @@ async def _do_import(
     imported = 0
     failed = 0
     fulltext = 0
+    duplicates = 0
     duplicates_doi = 0
     done = 0
     # DOIs carried by records of THIS import: a second identical DOI is skipped (not
@@ -447,6 +448,7 @@ async def _do_import(
             "total": len(pmids),
             "imported": imported,
             "failed": failed,
+            "duplicates": duplicates,
             "fulltext": fulltext,
             "total_count": count,
         }
@@ -490,24 +492,62 @@ async def _do_import(
                         link_meta = (
                             meta | {"pmid": None} if meta.get("pmid") in pmid_owners else meta
                         )
-                        await _link_doi_article(
+                        applied = await _link_doi_article(
                             session, project.id, link_meta, others, client, adapter
                         )
+                        if applied:
+                            # Audit K3 parity (connector W3): the PMID copied onto the linked
+                            # row is owned from now on — a later record of this lot is routed
+                            # to an attachment, never re-inserted (uq_articles_project_pmid).
+                            # Native records the targets (the map feeds routing); the
+                            # connector records the incoming identity (membership check).
+                            pmid_owners.setdefault(applied, set()).update(others)
                         duplicates_doi += 1
                     elif not reimport and doi and doi in import_dois:
                         # A record of this same import already carries the DOI: skip (no
                         # full text for nothing) — phase 2 behavior.
                         duplicates_doi += 1
                     else:
-                        inserted, has_text = await _insert_article(
-                            session, project.id, meta, client, adapter
-                        )
-                        if inserted:
-                            imported += 1
-                            fulltext += has_text
-                            if doi:
-                                import_dois.add(doi)
-                        # else: duplicate (re-import) → neither imported nor failed (M2)
+                        pmid = meta.get("pmid")
+                        if reimport or (pmid and pmid in pmid_owners):
+                            # Pre-check (connector parity): identity/PMID already owned → skip,
+                            # count, log — ON CONFLICT DO NOTHING would drop it in silence (and
+                            # the full-text fetch would be paid for nothing). M2: neither
+                            # imported nor failed.
+                            duplicates += 1
+                            logger.warning(
+                                "import: PMID %s already owned in project %s — "
+                                "record %s/%s skipped",
+                                pmid or native_id,
+                                project.id,
+                                source,
+                                native_id,
+                            )
+                        else:
+                            inserted, has_text = await _insert_article(
+                                session, project.id, meta, client, adapter
+                            )
+                            if inserted:
+                                imported += 1
+                                fulltext += has_text
+                                if doi:
+                                    import_dois.add(doi)
+                                if pmid:
+                                    pmid_owners.setdefault(pmid, set()).add(identity)
+                                present.add(identity)
+                            else:
+                                # Pure race (ON CONFLICT guard): the row appeared between the
+                                # pre-call and the insert — visible (counted + logged), no
+                                # silent loss. M2: neither imported nor failed.
+                                duplicates += 1
+                                logger.warning(
+                                    "import: PMID %s conflict at insert in project %s — "
+                                    "record %s/%s skipped",
+                                    pmid or native_id,
+                                    project.id,
+                                    source,
+                                    native_id,
+                                )
                 except Exception:
                     logger.exception("article insert failed for %s %s", source, native_id)
                     failed += 1
@@ -524,6 +564,7 @@ async def _do_import(
             "total_count": count,
             "truncated": truncated,
         }
+        | ({"duplicates": duplicates} if duplicates else {})
         | ({"duplicates_doi": duplicates_doi} if duplicates_doi else {}),
     )
 
