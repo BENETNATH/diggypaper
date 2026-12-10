@@ -335,7 +335,11 @@ def files_errors(paths: list) -> list:
     for p in paths:
         try:
             text = Path(p).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        # Scindé en deux clauses : « except (A, B): » est réécrit « except A, B: »
+        # par ruff format en target py314 (PEP 758) — invalide en py3.12 (CI).
+        except OSError:
+            continue
+        except UnicodeDecodeError:
             continue  # binaire ou illisible : hors périmètre
         for n, line in enumerate(text.splitlines(), 1):
             for rx, word, correct in ACCENT_RES:
