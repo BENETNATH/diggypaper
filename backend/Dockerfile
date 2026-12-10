@@ -1,4 +1,4 @@
-FROM python:3.12.16-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
+FROM python:3.12.16-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # Build-time commit SHA (passed from docker compose): lets the /ci-status endpoint
 # report the CI state of the exact commit running.
@@ -28,7 +28,7 @@ RUN pip install "pip==26.3" \
     && if [ "${TORCH_VARIANT}" = "cuda" ]; then \
          pip install --no-deps "torch==2.9.1+cu128" --index-url https://download.pytorch.org/whl/cu128; \
        else \
-         pip install --no-deps "torch==2.9.1+cpu" --index-url https://download.pytorch.org/whl/cpu; \
+         pip install --no-deps "torch==2.15.0+cpu" --index-url https://download.pytorch.org/whl/cpu; \
        fi
 
 # Dépendances + package (app/ requis pour le build du wheel)

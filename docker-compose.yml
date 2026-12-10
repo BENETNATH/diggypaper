@@ -67,7 +67,7 @@ services:
   # interface (Models page). The weights persist in the « ollama » volume.
   ollama:
     profiles: ["ollama"]
-    image: ollama/ollama@sha256:adca95a12c2b386a8f9a995e7fa0600e187e3323b5e5522f5a6c3b1ec73eff99  # 0.40.3
+    image: ollama/ollama@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd  # 0.40.21
     volumes:
       - ollama:/root/.ollama
     restart: unless-stopped
