@@ -1,0 +1,110 @@
+#!/bin/sh
+# managed: harness
+# harness-doctor — état du harnais (spec 2026-12-10-cadrage-opus §16).
+#
+# Usage : harness-doctor <repo>…  |  harness-doctor --all
+#   --all : liste des dépôts dans ~/harness/repos.txt (un chemin par ligne ;
+#           manifeste local optionnel, création en phase C).
+#
+# Par repo : dépôt git ? core.hooksPath=scripts ? fichiers gérés présents,
+# exécutables et IDENTIQUES au template (hash — un gate modifié sans commit
+# est signalé, cas tapitask) ? scripts/tests/ présent ?
+# Global (une fois) : plugin opencode installé, skill harness-dev synchronisé.
+# Sortie : OK / WARN / FAIL par ligne ; exit non nul si au moins un FAIL.
+set -u
+
+here=$(cd "$(dirname "$0")" && pwd)
+template="${HARNESS_TEMPLATE:-$here/../repo/scripts}"
+if [ ! -d "$template" ]; then
+  template=""
+fi
+
+MANAGED="review.py check_commits.py pre-commit post-commit pre-push waive-review.sh verify_clean.sh prepare-commit-msg harness-doctor"
+
+oks=0
+warns=0
+fails=0
+ok() { printf 'OK   %s\n' "$1"; oks=$((oks + 1)); }
+warn() { printf 'WARN %s\n' "$1"; warns=$((warns + 1)); }
+bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+
+check_repo() {
+  repo=${1%/}
+  if ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+    bad "$repo : pas un dépôt git"
+    return
+  fi
+  hp=$(git -C "$repo" config core.hooksPath 2>/dev/null || true)
+  if [ "$hp" = "scripts" ]; then
+    ok "$repo : core.hooksPath=scripts"
+  else
+    bad "$repo : core.hooksPath absent ou ≠ scripts (actuel : « $hp ») — les hooks ne sont pas actifs"
+  fi
+  for f in $MANAGED; do
+    p="$repo/scripts/$f"
+    if [ ! -f "$p" ]; then
+      bad "$repo : scripts/$f manquant"
+    elif [ ! -x "$p" ]; then
+      bad "$repo : scripts/$f non exécutable"
+    elif [ -n "$template" ] && [ -f "$template/$f" ] && ! cmp -s "$p" "$template/$f"; then
+      warn "$repo : scripts/$f différent du template (gate modifié sans commit ?)"
+    fi
+  done
+  if [ -d "$repo/scripts/tests" ]; then
+    ok "$repo : scripts/tests/ présent"
+  else
+    bad "$repo : scripts/tests/ absent"
+  fi
+}
+
+check_global() {
+  oc="${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}"
+  if [ -f "$oc/plugins/harness.js" ]; then
+    ok "opencode : plugin harness.js installé"
+  else
+    warn "opencode : plugin harness.js absent de $oc/plugins (install-opencode.sh)"
+  fi
+  repo_skill="$here/../hermes-skills/devops/harness-dev/SKILL.md"
+  inst_skill="$HOME/.hermes/skills/devops/harness-dev/SKILL.md"
+  if [ -f "$repo_skill" ] && [ -f "$inst_skill" ]; then
+    if cmp -s "$repo_skill" "$inst_skill"; then
+      ok "skill harness-dev : repo et version installée synchronisés"
+    else
+      warn "skill harness-dev : repo et version installée DIFFÈRENT (sync : cp -rn, jamais d'écrasement aveugle)"
+    fi
+  else
+    warn "skill harness-dev : copie repo ou installée introuvable — sync non vérifiée"
+  fi
+}
+
+if [ "$#" -eq 0 ]; then
+  echo "usage : harness-doctor <repo>… | --all" >&2
+  exit 2
+fi
+
+if [ "$1" = "--all" ]; then
+  shift
+  list="$HOME/harness/repos.txt"
+  if [ ! -f "$list" ]; then
+    bad "--all : manifeste $list absent (un chemin de repo par ligne — phase C)"
+  else
+    while IFS= read -r line; do
+      case "$line" in
+        "" | \#*) ;;
+        *) check_repo "$line" ;;
+      esac
+    done <"$list"
+  fi
+fi
+for r in "$@"; do
+  check_repo "$r"
+done
+
+if [ -z "$template" ]; then
+  warn "template harness introuvable ($here/../repo/scripts) — identité des fichiers gérés non vérifiée"
+fi
+check_global
+
+printf -- '---\n%d OK, %d WARN, %d FAIL\n' "$oks" "$warns" "$fails"
+[ "$fails" -eq 0 ] || exit 1
+exit 0

@@ -8,7 +8,99 @@
 #                  passer en bloquant après nettoyage, cf. spec 2026-12-04)
 #   js/ts  : npm run lint (racine ou frontend/) — si package.json a un script "lint"
 # Repo sans linter détecté : le hook passe silencieusement.
+#
+# GATES harness 2026-12-08 (audit Kimi K3 — ratés observés en production) :
+#   G1 fichiers de code non suivis (cas 4f7982a : importé et non commité → build
+#      HEAD cassé) : BLOQUANT. Tout fichier non suivi (.excluding specs/,
+#      audit-findings/, docs/, *.md) ou STAGED-non-commité bloque le push.
+#   G3 « ty: ignore » ajoutés dans l'intervalle poussé : RAPPORT seul (warn).
+# Lot B (spec 2026-12-10-cadrage-opus) :
+#   G2 SUPPRIMÉ (§13) : les annotations « sec: »/« cpp: » dans les messages
+#      étaient le texte facile à satisfaire dénoncé par l'audit (remplies sans
+#      analyse, cf. 985c9b7). Remplacées par verify_clean.sh (§11) :
+#      vérification RÉELLE sur copie propre de HEAD (worktree → ruff, ty,
+#      tests), BLOQUANTE en cas d'échec ; réutilisée si mesure fraîche
+#      (< 24 h, tree_sha concordant, ok).
+#   G4 (§14) : nouveau commit de l'intervalle poussé ajoutant > 500 lignes
+#      sans trailer « Approved-by: » → BLOQUANT (diviser le commit ou porter
+#      le trailer d'arbitrage user).
+#   G5 (§15) : branches locales fix/* avec des commits non atteignables
+#      depuis main → AVERTISSEMENT (non bloquant) : fusionner ou jeter.
+#   §8 (lot A) : check_commits.py --commit sur l'intervalle poussé (conservé).
+# Escape hatch documenté : HARNESS_GUARD_SKIP=1 git push (à n'utiliser qu'en
+# pleine conscience).
 fail=0
+
+# ---- G1 : aucun code non suivi / staged-non-commité au moment du push
+if [ "${HARNESS_GUARD_SKIP:-0}" != "1" ]; then
+  dirty=$(git ls-files --others --exclude-standard 2>/dev/null | grep -vE "^(specs|audit-findings|docs)/|\.md$" || true)
+  staged=$(git diff --cached --name-only 2>/dev/null || true)
+  if [ -n "$dirty$staged" ]; then
+    echo "harness pre-push G1: fichiers de code non suivis ou stagés non commités :" >&2
+    echo "$dirty$staged" | sed 's/^/  /' >&2
+    echo "  (fin de 4f7982a : un module importé et non commité casse le HEAD pour dév/CI)" >&2
+    fail=1
+  fi
+
+  # ---- G5 (§15) : branches de correction orphelines — AVERTISSEMENT seul
+  main_ref=""
+  if git rev-parse --verify -q refs/heads/main >/dev/null 2>&1; then
+    main_ref="main"
+  elif git rev-parse --verify -q refs/remotes/origin/main >/dev/null 2>&1; then
+    main_ref="origin/main"
+  fi
+  if [ -n "$main_ref" ]; then
+    for b in $(git for-each-ref --format='%(refname:short)' 'refs/heads/fix/*'); do
+      if [ -n "$(git rev-list "$main_ref".."$b" 2>/dev/null)" ]; then
+        echo "harness pre-push G5: correctif orphelin — $b (commits non atteignables depuis $main_ref) : fusionner ou jeter ; main avance sans lui" >&2
+        git log --format='  %h %s' "$main_ref..$b" >&2
+      fi
+    done
+  fi
+
+  # ---- G3/G4/§8 : vérifications de l'intervalle poussé
+  upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
+  if [ -n "$upstream" ]; then
+    base=$(git merge-base HEAD "$upstream" 2>/dev/null || echo "")
+  else
+    base=""
+  fi
+  if [ -n "$base" ]; then
+    for c in $(git rev-list "$base"..HEAD --reverse 2>/dev/null); do
+      msg=$(git log -1 --format=%B "$c")
+      subj=$(git log -1 --format=%s "$c")
+      # G4 (§14) : gros commit nouveau sans trailer d'arbitrage user.
+      # (L'ancien G2 — annotations « cpp: »/« sec: » — est supprimé : cf. §13.)
+      added=$(git log -1 --numstat --format= "$c" | awk '{s+=$1} END {print s+0}')
+      if [ "${added:-0}" -gt 500 ] && ! printf '%s\n' "$msg" | grep -q '^Approved-by:'; then
+        echo "harness pre-push G4: $subj" >&2
+        echo "  $added lignes ajoutées (> 500) sans trailer « Approved-by: » — diviser le commit ou porter le trailer d'arbitrage user (Approved-by: <qui, quelle question>)" >&2
+        fail=1
+      fi
+    done
+    # G3 rapport only
+    add_ty=$(git diff "$base"..HEAD 2>/dev/null | grep -cE '^\+.*# *ty: *ignore' || true)
+    if [ "${add_ty:-0}" -gt 0 ]; then
+      echo "harness pre-push G3: $add_ty « ty: ignore » ajouté(s) dans l'intervalle poussé — typage par suppression ? (rapport)" >&2
+    fi
+    # Qualité des messages de l'intervalle poussé (spec 2026-12-10-cadrage-opus §8) :
+    # conventional, finding-ids, accents, claims ops/suppressions via --commit.
+    new=$(git rev-list "$base"..HEAD)
+    if [ -n "$new" ] && [ -f scripts/check_commits.py ] && command -v python3 >/dev/null 2>&1; then
+      # $new volontairement non quoté : un sha par argument
+      python3 scripts/check_commits.py --commit $new || fail=1
+    fi
+  fi
+
+  # ---- §13 (lot B) : vérification réelle sur copie propre (remplace G2).
+  # Absent des vieilles installations : non bloquant (init.sh le pose).
+  if [ -f "$(dirname "$0")/verify_clean.sh" ]; then
+    sh "$(dirname "$0")/verify_clean.sh" || {
+      echo "harness pre-push: verify_clean en échec — corriger avant de pusher" >&2
+      fail=1
+    }
+  fi
+fi
 for d in . backend; do
   if [ -f "$d/pyproject.toml" ] && command -v ruff >/dev/null 2>&1; then
     echo "harness pre-push: ruff ($d)"
@@ -30,6 +122,6 @@ for d in . frontend; do
   fi
 done
 if [ "$fail" -ne 0 ]; then
-  echo "harness pre-push: linter en échec — corriger avant de pusher (le CI GitHub bloquerait le push)." >&2
+  echo "harness pre-push: un gate a échoué — corriger avant de pusher (le CI GitHub bloquerait le push)." >&2
   exit 1
 fi

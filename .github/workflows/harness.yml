@@ -18,7 +18,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Check commit messages
@@ -31,11 +31,44 @@ jobs:
   harness-tests:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install pytest
-        run: pip install pytest
+      - name: Install pytest and ruff
+        run: pip install pytest ruff
       - name: Run gate tests
         run: python -m pytest scripts/tests -q
+
+  # Advisory (non bloquant) : opportunités de modernisation web platform via
+  # Modern Web Guidance (Chrome/Edge/Firefox/MDN). Scan statique local,
+  # zéro LLM — un rapport de findings, jamais une erreur.
+  modern-web-scan:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Legacy web platform scan (advisory)
+        run: |
+          if ! git ls-files | grep -qE '\.(html|css|tsx?|jsx?)$'; then
+            echo "Pas de code frontend — scan ignoré."
+            exit 0
+          fi
+          npx -y modern-web-guidance@latest legacy-scan . --json > mwg-report.json || true
+          python3 - <<'EOF'
+          import json
+          try:
+              d = json.load(open("mwg-report.json"))
+          except Exception as e:
+              print(f"::notice::Modern Web Guidance : rapport illisible ({e})")
+              raise SystemExit(0)
+          total = d.get("totalFindings", 0)
+          print(f"::notice::Modern Web Guidance : {total} finding(s) — rapport mwg-report.json (advisory, non bloquant)")
+          for g in d.get("guides", []):
+              for f in g.get("rules", [{}])[0].get("findings", []):
+                  print(f"::notice::{f.get('file', '?')}:{f.get('line', '?')} [{g.get('guideId', '?')}] {f.get('message', '')}")
+          EOF
+          exit 0

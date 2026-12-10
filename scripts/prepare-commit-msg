@@ -1,0 +1,49 @@
+#!/bin/sh
+# managed: harness
+# prepare-commit-msg — trailer « Tests: » écrit par le gate (spec §12).
+# Lit .git/harness-verify-latest.json (mesure de verify_clean.sh §11) :
+#   - mesure fraîche (< 24 h) + tree_sha == write-tree courant + ok →
+#     écrit/remplace le trailer « Tests: <N> passed, <M> skipped » ;
+#   - sinon → SUPPRIME tout trailer Tests: (une réclamation non vérifiée
+#     ne survit pas). Le modèle n'écrit plus le comptage lui-même.
+# N'échoue jamais (exit 0) : le trailer est une mesure, pas un gate.
+[ -f "$1" ] || exit 0
+msg="$1"
+
+git_dir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
+case "$git_dir" in
+  /*) ;;
+  *) git_dir="$PWD/$git_dir" ;;
+esac
+json="$git_dir/harness-verify-latest.json"
+
+fresh=0
+if [ -f "$json" ]; then
+  j_ts=$(sed -n 's/.*"ts": *"\([^"]*\)".*/\1/p' "$json" | head -1)
+  j_tree=$(sed -n 's/.*"tree_sha": *"\([^"]*\)".*/\1/p' "$json" | head -1)
+  cur_tree=$(git write-tree 2>/dev/null || true)
+  j_age=$(( $(date +%s) - $(date -u -d "$j_ts" +%s 2>/dev/null || echo 0) ))
+  if [ -n "$cur_tree" ] && [ "$j_tree" = "$cur_tree" ] &&
+    [ "$j_age" -lt 86400 ] && grep -q '"ok": *true' "$json"; then
+    fresh=1
+  fi
+fi
+
+# une réclamation non vérifiée ne survit pas : tout trailer Tests: sort
+grep -v '^Tests:' "$msg" >"$msg.harness-tmp" 2>/dev/null || true
+mv "$msg.harness-tmp" "$msg" 2>/dev/null || exit 0
+
+[ "$fresh" = 1 ] || exit 0
+
+passed=$(sed -n 's/.*"passed": *\([0-9]*\).*/\1/p' "$json" | head -1)
+skipped=$(sed -n 's/.*"skipped": *\([0-9]*\).*/\1/p' "$json" | head -1)
+[ -n "$passed" ] || exit 0
+
+# git ne reconnaît un trailer qu'après une ligne vide : n'en ajouter une que
+# si le message ne se termine pas déjà par un bloc de trailers.
+if grep -q '^$' "$msg" && grep -v '^$' "$msg" | tail -1 | grep -qE '^[^:]+: '; then
+  printf 'Tests: %s passed, %s skipped\n' "$passed" "$skipped" >>"$msg"
+else
+  printf '\nTests: %s passed, %s skipped\n' "$passed" "$skipped" >>"$msg"
+fi
+exit 0
