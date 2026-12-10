@@ -24,7 +24,9 @@ dependencies = [
     "cryptography>=42.0",
     "celery>=5.3",
     "redis>=5.0",
-    "pypdf>=4.0",
+    # <7 : pypdf 7 perd l'encoding interne des polices CFF Type1C (extract_text rend le repli
+    # WinAnsi) ; tests/test_fulltext_fonttools_cff.py le détecte. À relever quand c'est corrigé.
+    "pypdf>=4.0,<7",
     # pypdf : parsing encoding CFF Type1 (Type1C)
     "fonttools>=4.50",
     "pytesseract>=0.3.10",
