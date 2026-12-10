@@ -549,15 +549,17 @@ async def _do_inference(
     # Resume: articles already predicted (same prompt) since the interrupted job's date.
     done_status: dict = {}
     if job.resume_after is not None:
+        # No `article_id IN (...)`: a corpus of 62 085 articles exceeds asyncpg's 32 767 bind
+        # parameters and the whole resume failed. Filter on the lot client-side instead.
+        lot_ids = {a.id for a in articles}
         rows = await session.execute(
             select(ArticlePrediction.article_id, ArticlePrediction.status).where(
                 ArticlePrediction.prompt_template_id == prompt.id,
                 in_search(ArticlePrediction.search_id, search),
                 ArticlePrediction.created_at >= job.resume_after,
-                ArticlePrediction.article_id.in_([a.id for a in articles]),
             )
         )
-        done_status = dict(rows.all())
+        done_status = {aid: st for aid, st in rows.all() if aid in lot_ids}
 
     start = time.monotonic()
     auto_accepted = 0
