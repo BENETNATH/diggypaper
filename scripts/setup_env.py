@@ -59,8 +59,12 @@ def _interactive() -> dict[str, str]:
         print("         COOKIE_SECURE=true (default) login only works over HTTPS.")
 
     print("  Trusted proxy (TRUSTED_PROXY_CIDR), as seen from nginx:")
-    print("    172.16.0.0/12 = TLS reverse proxy on this host (arrives via the Docker gateway)")
-    print("    127.0.0.1     = nginx directly exposed, no proxy (X-Forwarded-* ignored)")
+    print(
+        "    172.16.0.0/12 = TLS reverse proxy on this host (arrives via the Docker gateway)"
+    )
+    print(
+        "    127.0.0.1     = nginx directly exposed, no proxy (X-Forwarded-* ignored)"
+    )
     print("    or the proxy's IP/network if it runs on another machine")
     vals["TRUSTED_PROXY_CIDR"] = _ask("Trusted proxy CIDR", "172.16.0.0/12")
     vals["ADMIN_EMAIL"] = _ask("Bootstrap admin email (empty = disabled)", "")
@@ -137,9 +141,13 @@ def main() -> None:
     ENV.write_text("\n".join(out) + "\n")
     ENV.chmod(0o600)
     print(f"[OK] {ENV} created (chmod 600).")
-    print("  Generated secrets: JWT_SECRET, ANON_SALT, ENCRYPTION_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD")
+    print(
+        "  Generated secrets: JWT_SECRET, ANON_SALT, ENCRYPTION_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD"
+    )
     if args.yes:
-        print("  APP_BASE_URL=http://localhost:8080: set the public https URL in .env for production")
+        print(
+            "  APP_BASE_URL=http://localhost:8080: set the public https URL in .env for production"
+        )
     if args.yes:
         print("  ADMIN_PASSWORD: generated (stored in .env, chmod 600)")
 

@@ -25,7 +25,10 @@ def norm(name: str) -> str:
 
 
 CONSTRAINTS = BACKEND / "constraints.txt"
-lock = {norm(p["name"]): p.get("version") for p in tomllib.loads((BACKEND / "uv.lock").read_text())["package"]}
+lock = {
+    norm(p["name"]): p.get("version")
+    for p in tomllib.loads((BACKEND / "uv.lock").read_text())["package"]
+}
 
 lines = CONSTRAINTS.read_text().splitlines()
 if "--fix" in sys.argv[1:]:
@@ -42,9 +45,15 @@ for line in lines:
         name, version = line.split("==", 1)
         pins[norm(name)] = version.strip()
 
-deps = tomllib.loads((BACKEND / "pyproject.toml").read_text())["project"]["dependencies"]
+deps = tomllib.loads((BACKEND / "pyproject.toml").read_text())["project"][
+    "dependencies"
+]
 
-errors = [f"{n}: constraints {v} != uv.lock {lock[n]}" for n, v in pins.items() if n in lock and lock[n] != v]
+errors = [
+    f"{n}: constraints {v} != uv.lock {lock[n]}"
+    for n, v in pins.items()
+    if n in lock and lock[n] != v
+]
 errors += [
     f"{n}: direct dependency not pinned in constraints.txt"
     for n in (norm(re.match(r"[A-Za-z0-9_.-]+", d).group()) for d in deps)
