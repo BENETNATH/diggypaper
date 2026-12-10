@@ -1,6 +1,7 @@
 """Phase 2 multi-sources: DOI dedup at import (spec
 2026-10-29-sources-phase2-identite D5) — 100% offline."""
 
+import logging
 from types import SimpleNamespace
 
 import httpx
@@ -8,6 +9,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from test_pubmed import esearch_params
+from test_sources import FakeSourceAdapter
 
 from app import prisma
 from app.db.models import Article, Project, ProjectStatus
@@ -329,3 +331,67 @@ async def test_job_insert_and_processing_status_share_one_transaction(engine, mo
     monkeypatch.setattr(AsyncSession, "commit", spy)
     await _import(engine, project, [])
     assert seen[0] == (True, ProjectStatus.PROCESSING)
+
+
+async def test_reimported_pmids_are_skipped_counted_and_logged(engine, caplog):
+    """Parité connecteur (spec 2026-12-09) : un lot dont des PMIDs
+    existent déjà en base n'est pas perdu en silence — duplicates == N, un
+    logger.warning par doublon (PMID + projet + réf native), imported exact."""
+    project = await _make_project(
+        engine,
+        {"pmid": "111", "source": "pubmed", "native_id": "111"},
+        {"pmid": "222", "source": "pubmed", "native_id": "222"},
+    )
+    items = [("111", None, None), ("222", None, None), ("333", None, None)]
+    with caplog.at_level(logging.WARNING, logger="app.tasks"):
+        result, _ = await _import(engine, project, items)
+    assert result["imported"] == 1  # 333 seulement
+    assert result["failed"] == 0
+    assert result["duplicates"] == 2
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert any("111" in w and str(project.id) in w and "pubmed/111" in w for w in warnings)
+    assert any("222" in w and str(project.id) in w and "pubmed/222" in w for w in warnings)
+
+
+async def test_doi_attach_copies_pmid_then_later_record_not_silently_lost(engine):
+    """Chemin rattachement natif (parité W3) : source openalex (native_id ≠ pmid) —
+    K1 rattachée par son DOI recopie le PMID libre ; K2 du MÊME lot portant ce
+    PMID n'est pas ré-inséré en silence (uq_articles_project_pmid) : compté
+    (duplicates_doi, rattachement archi § 3), K3 libre importé."""
+    project = await _make_project(
+        engine,
+        {
+            "source": "crossref",
+            "native_id": "10.1000/native-shared",
+            "doi": "10.1000/native-shared",
+            "title": "Existant sans PMID",
+        },
+    )
+    fake = FakeSourceAdapter(
+        volume=3,
+        ids=["K1", "K2", "K3"],
+        meta_by_id={
+            "K1": {
+                "native_id": "K1",
+                "doi": "10.1000/native-shared",
+                "pmid": "777001",
+                "title": "T K1",
+                "abstract": "A K1",
+            },
+            "K2": {"native_id": "K2", "pmid": "777001", "title": "T K2", "abstract": "A K2"},
+            "K3": {"native_id": "K3", "title": "T K3"},
+        },
+    )
+    result = await _import_pubmed(
+        str(project.id), "q", session_factory=_factory(engine), adapter=fake, source="openalex"
+    )
+    assert result["imported"] == 1  # K3 seulement
+    assert result["failed"] == 0
+    assert result["duplicates_doi"] == 2  # K1 rattachée + K2 (PMID possédé) — rien de perdu
+    assert "duplicates" not in result  # aucun saut pré-check (0)
+    arts = await _articles(engine, project.id)
+    assert {a.native_id for a in arts} == {"10.1000/native-shared", "K3"}  # K2 non insérée
+    row = next(a for a in arts if a.source == "crossref")
+    assert row.pmid == "777001"  # le rattachement K1 a recopié le PMID libre
+    assert row.abstract == "A K1"  # jamais écrasé par K2

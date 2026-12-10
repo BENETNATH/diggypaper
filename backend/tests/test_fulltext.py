@@ -1040,3 +1040,132 @@ def test_pdf_to_sections_strips_margin_linenumbers():
     body = [f"we report the measurement {i} of the cohort" for i in range(1, 31)]
     numbered = [x for n in range(1, 31) for x in (str(n), body[n - 1])]
     assert pdf_to_sections(make_pdf(numbered)) == pdf_to_sections(make_pdf(body))
+
+
+# --- vrais nombres-seuls conservés, furniture header/footer retirée
+# Corpus SYNTHÉTIQUES cousus sur la structure des 5 articles surveillés (spec
+# 2026-12-08-backfill-margin-linenumbers) : numérotation en header/bas de page +
+# nombres réels isolés. Aucune donnée prod, aucun réseau.
+
+
+def make_pdf_pages(pages: list[list[str]]) -> bytes:
+    """PDF de ``len(pages)`` pages, chacune contenant ses lignes (T*)."""
+    n = len(pages)
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>"]
+    kids = " ".join(f"{3 + i} 0 R" for i in range(n))
+    objs.append(f"<< /Type /Pages /Kids [{kids}] /Count {n} >>")
+    font_idx = 3 + n
+    for i in range(n):
+        objs.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {4 + n + i} 0 R "
+            f"/Resources << /Font << /F1 {font_idx} 0 R >> >> >>"
+        )
+    objs.append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    for lines in pages:
+        content = "BT /F1 10 Tf 12 TL 40 760 Td " + " ".join(f"({x}) Tj T*" for x in lines) + " ET"
+        objs.append(f"<< /Length {len(content)} >>\nstream\n{content}\nendstream")
+    out, offs = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n".encode()
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offs)
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
+    return out
+
+
+NUMBERED_PAGES = [
+    [
+        "Titre de l'article",
+        "Introduction",
+        "We measured the yield:",
+        "42",
+        "units per replicate.",
+        "1",
+    ],
+    ["2", "Results", "the response was", "-1", "in 9 of 12 replicates.", "2"],
+    ["3", "Discussion", "We conclude the effect is robust.", "No footer here."],
+]
+
+NUMBERED_PAGES_CLEAN = [
+    "Titre de l'article",
+    "Introduction",
+    "We measured the yield:",
+    "42",
+    "units per replicate.",
+    "Results",
+    "the response was",
+    "-1",
+    "in 9 of 12 replicates.",
+    "Discussion",
+    "We conclude the effect is robust.",
+    "No footer here.",
+]
+
+
+def test_strip_page_furniture_header_footer_removed():
+    """Cas 6 : corpus synthétique 3 pages — les numéros répétés en
+    header/footer sont retirés ; la ligne « 42 » au milieu d'une section est
+    CONSERVÉE ; le « -1 » de la table est conservé."""
+    from app.fulltext import _strip_page_furniture
+
+    assert _strip_page_furniture(NUMBERED_PAGES) == NUMBERED_PAGES_CLEAN
+
+
+def test_strip_page_furniture_never_corpus_edges():
+    """Cas 7 : jamais en début/fin de corpus — le premier entier du
+    corpus (header page 1) et le dernier (footer de la dernière page) sont
+    conservés même quand le motif se répète sur ≥ 2 pages."""
+    from app.fulltext import _strip_page_furniture
+
+    pages = [["1", "first page body.", "1"], ["2", "second page body.", "2"]]
+    assert _strip_page_furniture(pages) == [
+        "1",  # début de corpus : conservé
+        "first page body.",
+        "second page body.",
+        "2",  # fin de corpus : conservée
+    ]
+
+
+def test_strip_page_furniture_no_pattern_keeps():
+    """Cas 8 : motif absent (entiers de limite non répétés sur ≥ 2
+    pages, ou progression non +1/+5) → tout est conservé, y compris un entier
+    seul en bas de page."""
+    from app.fulltext import _strip_page_furniture
+
+    pages = [
+        ["Title page", "42"],
+        ["Results only.", "-1"],
+        ["5", "Discussion.", "7"],  # headers [None, None, 5] : 1 seule page
+    ]
+    assert _strip_page_furniture(pages) == [line for page in pages for line in page]
+
+
+def test_strip_margin_linenumbers_data_number_outside_run_kept():
+    """Cas 9 : document numéroté 1..12 avec un « 120 » de donnée en
+    milieu — la progression s'interrompt sur 120 : les numéros de marge sont
+    retirés, le nombre seul porteur de sens est conservé."""
+    from app.fulltext import _strip_margin_linenumbers
+
+    body = {n: f"sentence number {n} of the study" for n in range(1, 13)}
+    lines: list[str] = []
+    for n in range(1, 13):
+        lines += [str(n), body[n]]
+        if n == 6:
+            lines += ["the yield was", "120", "grams per liter"]
+    out = _strip_margin_linenumbers(lines)
+    assert out == (
+        [body[n] for n in range(1, 7)]
+        + ["the yield was", "120", "grams per liter"]
+        + [body[n] for n in range(7, 13)]
+    )
+
+
+def test_pdf_to_sections_strips_page_furniture():
+    """Cas 10 : bout-en-bout — pdf_to_sections retire les numéros
+    header/footer du PDF 3 pages synthétique et conserve « 42 » / « -1 »."""
+    sections = pdf_to_sections(make_pdf_pages(NUMBERED_PAGES))
+    tokens = " ".join(s["text"] for s in sections).split()
+    assert "42" in tokens and "-1" in tokens
+    assert not ({"1", "2", "3"} & set(tokens))  # numéros de page seuls retirés

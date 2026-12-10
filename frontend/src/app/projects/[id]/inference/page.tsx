@@ -19,7 +19,9 @@ import {
   listModelsFull,
   listProjects,
   listSearchJobs,
+  pauseInferenceJob,
   rerunSearch,
+  resumeInferenceJob,
   triggerInference,
   updateProject,
   InferenceJob,
@@ -41,6 +43,7 @@ import { Checkbox, Field, Input, Select } from "@/components/ui/Field";
 import { Card, Badge, statusColor } from "@/components/ui/Card";
 import { EmptyState, ErrorBanner, Skeleton, Toast } from "@/components/ui/Feedback";
 import { JobProgress } from "@/components/JobProgress";
+import { JobPauseResume } from "@/components/JobPauseResume";
 import { Menu, MenuNote, MenuItem, MenuSeparator } from "@/components/ui/Menu";
 import { ChatRagPanel } from "@/components/ChatRagPanel";
 import { smoothScrollIntoView } from "@/lib/motion";
@@ -130,6 +133,8 @@ function RunRow({
   onDelete,
   onStop,
   onResume,
+  onPause,
+  onResumePaused,
 }: {
   j: InferenceJob;
   models: ModelInfo[];
@@ -144,6 +149,9 @@ function RunRow({
   onDelete: () => void;
   onStop: () => void;
   onResume: () => void;
+  /** Pause / resume of a RUNNING-then-PAUSED job (spec 2026-12-08-pause-reprise-jobs). */
+  onPause: () => void;
+  onResumePaused: () => void;
 }) {
   const t = useTranslations("inference");
   const tj = useTranslations("jobs");
@@ -223,6 +231,13 @@ function RunRow({
               {t("stop")}
             </Button>
           )}
+          <JobPauseResume
+            status={j.status}
+            isLead={isLead}
+            busy={submitting}
+            onPause={onPause}
+            onResume={onResumePaused}
+          />
           {isLead && failed && (
             <Button size="sm" variant="secondary" loading={submitting} onClick={onResume}>
               {t("resume")}
@@ -491,6 +506,38 @@ function AnalyseContent() {
     setError(null);
     try {
       await triggerInference(projectId, { model: job.model_used, search_id: corpusId, resume: true });
+      notifySearchesChanged();
+      reloadJobs();
+      loadBusy();
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  /** Pause / resume d'une analyse (spec 2026-12-08-pause-reprise-jobs) : lead
+   *  uniquement ; le worker s'arrête à la frontière d'article suivante et le
+   *  resume repart du checkpoint (prédictions déjà faites sautées). */
+  async function handlePauseJob(job: InferenceJob) {
+    setSubmitting(true);
+    setError(null);
+    try {
+      await pauseInferenceJob(projectId, job.id);
+      reloadJobs();
+      loadBusy();
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleResumePaused(job: InferenceJob) {
+    setSubmitting(true);
+    setError(null);
+    try {
+      await resumeInferenceJob(projectId, job.id);
       notifySearchesChanged();
       reloadJobs();
       loadBusy();
@@ -913,6 +960,8 @@ function AnalyseContent() {
                 onDelete={() => setDeleteJob(j)}
                 onStop={() => setStopOpen(true)}
                 onResume={() => void handleResume(j)}
+                onPause={() => void handlePauseJob(j)}
+                onResumePaused={() => void handleResumePaused(j)}
               />
             ))}
           </ul>

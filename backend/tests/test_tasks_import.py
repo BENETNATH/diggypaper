@@ -347,8 +347,16 @@ async def test_reimport_no_duplicates(engine):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         r2 = await _import_pubmed(str(project.id), "cancer", session_factory=factory, http=http)
     assert r1 == {"imported": 2, "failed": 0, "total_count": 2, "fulltext": 1, "truncated": False}
-    # re-import: everything is a duplicate -> 0 imported, 0 failure
-    assert r2 == {"imported": 0, "failed": 0, "total_count": 2, "fulltext": 0, "truncated": False}
+    # re-import: everything is a duplicate -> 0 imported, 0 failure, counted
+    # duplicates (spec 2026-12-09: skips are visible — M2 payload gains "duplicates")
+    assert r2 == {
+        "imported": 0,
+        "failed": 0,
+        "total_count": 2,
+        "fulltext": 0,
+        "truncated": False,
+        "duplicates": 2,
+    }
     articles = await _articles_for(engine, project.id)
     assert len(articles) == 2
     assert {a.pmid for a in articles} == {"111", "222"}

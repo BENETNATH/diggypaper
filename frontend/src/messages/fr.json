@@ -29,7 +29,10 @@
     "status_COMPLETED": "Terminé",
     "status_FAILED": "Échec",
     "kind_fulltext": "Texte intégral",
-    "status_CANCELLED": "Annulée"
+    "status_CANCELLED": "Annulée",
+    "status_PAUSED": "En pause",
+    "pause": "Pause",
+    "resume": "Reprendre"
   },
   "activity": {
     "title": "Activité récente",

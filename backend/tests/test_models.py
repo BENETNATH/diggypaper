@@ -348,6 +348,7 @@ def test_import_job_columns():
         "completed_at",
         "updated_at",
         "created_by",
+        "resume_json",
     }
     assert c["id"].primary_key
     assert isinstance(c["id"].type, Uuid)
@@ -358,9 +359,12 @@ def test_import_job_columns():
     assert fk(c["created_by"]).ondelete == "SET NULL"
     assert isinstance(c["query"].type, Text) and not c["query"].nullable
     assert isinstance(c["job_id"].type, String) and c["job_id"].nullable
-    assert _enums(c["status"]) == ["PENDING", "RUNNING", "COMPLETED", "FAILED"]
+    assert _enums(c["status"]) == ["PENDING", "RUNNING", "COMPLETED", "FAILED", "PAUSED"]
     assert c["status"].server_default.arg == "PENDING"
     assert isinstance(c["result_json"].type, JSON)
+    # Rejouabilité du resume (spec 2026-12-08-pause-reprise-jobs R4) : paramètres
+    # exacts du task d'origine ; NULL = job non rejouable (crate/connector/legacy).
+    assert isinstance(c["resume_json"].type, JSON) and c["resume_json"].nullable
     assert isinstance(c["error"].type, Text) and c["error"].nullable
     assert isinstance(c["created_at"].type, DateTime) and c["created_at"].type.timezone
     assert c["created_at"].server_default is not None
@@ -449,7 +453,7 @@ def test_benchmark_runs_columns():
     assert fk(c["created_by"]).ondelete == "SET NULL"
     assert not c["prompt_template_id"].foreign_keys  # spec : UUID simple, pas de FK
     assert isinstance(c["models_tested"].type, JSON)
-    assert _enums(c["status"]) == ["PENDING", "RUNNING", "COMPLETED", "FAILED"]
+    assert _enums(c["status"]) == ["PENDING", "RUNNING", "COMPLETED", "FAILED", "PAUSED"]
     assert c["status"].server_default.arg == "PENDING"
     assert c["created_at"].server_default is not None
 
@@ -1125,7 +1129,7 @@ def test_inference_jobs_columns():
     assert fk(c["search_id"]).column is Search.__table__.c.id
     assert fk(c["search_id"]).ondelete == "CASCADE"
     assert isinstance(c["options"].type, JSON)
-    assert _enums(c["status"]) == ["PENDING", "RUNNING", "COMPLETED", "FAILED"]
+    assert _enums(c["status"]) == ["PENDING", "RUNNING", "COMPLETED", "FAILED", "PAUSED"]
     assert c["status"].server_default.arg == "PENDING"
     assert isinstance(c["result_json"].type, JSON)
     assert isinstance(c["error"].type, Text) and c["error"].nullable
@@ -1442,3 +1446,90 @@ def test_migration_0046_model_api_key_hash(monkeypatch):
     assert len(updates) == 1
     assert updates[0]["h"] == hashlib.sha256(b"sk-backfill").hexdigest()
     assert updates[0]["id"] == row_id
+
+
+def test_migration_0047_pause_jobs_status(monkeypatch):
+    """0047 (after 0046) : CHECK de statut ×3 recréés avec 'PAUSED' +
+    import_jobs.resume_json (spec 2026-12-08-pause-reprise-jobs §5.2).
+    Les deux dialectes : contrainte de table sur PG, batch (recreate) sur SQLite."""
+    import importlib.util
+    from pathlib import Path
+
+    versions = Path(__file__).resolve().parents[1] / "alembic" / "versions"
+    found = sorted(versions.glob("0047_*.py"))
+    assert len(found) == 1, "migration 0047 attendue"
+    spec = importlib.util.spec_from_file_location("migration_0047", found[0])
+    assert spec is not None  # fichier trouvé plus haut
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.revision == "0047" and mod.down_revision == "0046"
+
+    def run(dialect_name):
+        calls = []
+
+        class _Dialect:
+            name = dialect_name
+
+        class _Bind:
+            dialect = _Dialect()
+
+        class Batch:
+            def __init__(self, table):
+                self._table = table
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def drop_constraint(self, constraint_name, type_=None):
+                calls.append(("drop_constraint", constraint_name, self._table, type_))
+
+            def create_check_constraint(self, constraint_name, condition, **kw):
+                calls.append(("create_check", constraint_name, self._table, condition))
+
+        class Op:
+            def get_bind(self):
+                return _Bind()
+
+            def add_column(self, table, column):
+                calls.append(("add_column", table, column.name, column.nullable))
+
+            def drop_column(self, table, name):
+                calls.append(("drop_column", table, name))
+
+            def drop_constraint(self, constraint_name, table_name, type_=None):
+                calls.append(("drop_constraint", constraint_name, table_name, type_))
+
+            def create_check_constraint(self, constraint_name, table_name, condition, **kw):
+                calls.append(("create_check", constraint_name, table_name, condition))
+
+            def batch_alter_table(self, table_name, **kw):
+                return Batch(table_name)
+
+        monkeypatch.setattr(mod, "op", Op())
+        mod.upgrade()
+        up = list(calls)
+        calls.clear()
+        mod.downgrade()
+        return up, list(calls)
+
+    CONSTRAINTS = {"importjobstatus", "inferencejobstatus", "benchmarkstatus"}
+    for dialect in ("postgresql", "sqlite"):
+        up, down = run(dialect)
+        # upgrade : resume_json + les 3 CHECK recréés AVEC PAUSED
+        assert ("add_column", "import_jobs", "resume_json", True) in up
+        checks = [c for c in up if c[0] == "create_check"]
+        assert {c[1] for c in checks} == CONSTRAINTS
+        assert all("'PAUSED'" in c[3] for c in checks)
+        drops = [c for c in up if c[0] == "drop_constraint"]
+        assert {c[1] for c in drops} == CONSTRAINTS
+        # downgrade : colonne droppée + les 3 CHECK SANS PAUSED
+        assert ("drop_column", "import_jobs", "resume_json") in down
+        down_checks = [c for c in down if c[0] == "create_check"]
+        assert {c[1] for c in down_checks} == CONSTRAINTS
+        assert all("'PAUSED'" not in c[3] for c in down_checks)
+        down_drops = [c for c in down if c[0] == "drop_constraint"]
+        assert {c[1] for c in down_drops} == CONSTRAINTS

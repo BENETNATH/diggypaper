@@ -9,6 +9,9 @@ by ``_finish_success`` (incremental: already-embedded sections are skipped).
 
 Dedup: identity (source, native_id) — a re-imported record is skipped
 (neither imported nor failed), exactly like a re-imported PMID. A record
+carrying a PMID already owned in the project (database, earlier record of the
+same file, or copied by a DOI attachment) is skipped and logged —
+never re-inserted (uq_articles_project_pmid). A record
 carrying a DOI owned by an existing identity of ANOTHER record is attached
 to that row instead of inserted (spec 2026-12-04-istex-connector §3.6):
 empty fields filled, never overwritten, ``duplicates_doi`` counted.
@@ -362,7 +365,18 @@ async def _import_file_into_job(
             continue
         pmid = record.get("pmid")
         if pmid and pmid in pmid_owners:
-            pmid = None  # uq_articles_project_pmid: an owned PMID is not copied
+            # PMID already owned (database, an earlier record of this file, or copied by a DOI
+            # attachment): the record is skipped and logged, never re-inserted
+            # (uq_articles_project_pmid).
+            logger.warning(
+                "connector import: PMID %s already owned in project %s — record %s/%s skipped",
+                pmid,
+                project.id,
+                connector_code,
+                native_id,
+            )
+            duplicates += 1
+            continue
         try:
             batch.append(
                 Article(

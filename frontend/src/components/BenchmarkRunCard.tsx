@@ -8,6 +8,7 @@ import { pct, primaryParts, rankResults, resultKey, savedPromptVersion } from "@
 import { withSearch } from "@/lib/search";
 import { BenchmarkDisagreements } from "@/components/BenchmarkDisagreements";
 import { HScroll } from "@/components/HScroll";
+import { JobPauseResume } from "@/components/JobPauseResume";
 import { ValidationView } from "@/components/ValidationView";
 import { Button } from "@/components/ui/Button";
 import { Badge, Card, statusColor } from "@/components/ui/Card";
@@ -26,6 +27,10 @@ export function BenchmarkRunCard({
   onDelete,
   onRerun,
   onRetryErrors,
+  isLead = false,
+  onPause,
+  onResume,
+  pauseBusy = false,
   defaultOpen = false,
 }: {
   projectId: string;
@@ -39,6 +44,11 @@ export function BenchmarkRunCard({
   onRerun?: (runId: string) => void;
   /** Re-run only the failed predictions of a completed run (provider errors, rate limit). */
   onRetryErrors?: (runId: string) => void;
+  /** Pause / resume (spec 2026-12-08-pause-reprise-jobs): lead only. */
+  isLead?: boolean;
+  onPause?: (runId: string) => void;
+  onResume?: (runId: string) => void;
+  pauseBusy?: boolean;
   /** Opened by default (deep-link from the analyses list). */
   defaultOpen?: boolean;
 }) {
@@ -46,7 +56,10 @@ export function BenchmarkRunCard({
   const tj = useTranslations("jobs");
   const locale = useLocale();
   const router = useRouter();
-  const active = run.status === "PENDING" || run.status === "RUNNING";
+  // PAUSED counts as active: stop stays available (cancelling a paused run is
+  // allowed, spec 2026-12-08-pause-reprise-jobs R8) and results wait for the end.
+  const active =
+    run.status === "PENDING" || run.status === "RUNNING" || run.status === "PAUSED";
   const fields = search?.fields ?? [];
 
   const [open, setOpen] = useState(defaultOpen);
@@ -170,9 +183,20 @@ export function BenchmarkRunCard({
         </div>
         <div className="flex items-center gap-2">
           {active ? (
-            <Button size="sm" variant="danger" onClick={() => onStop(run.id)}>
-              ■ {t("stop")}
-            </Button>
+            <>
+              <Button size="sm" variant="danger" onClick={() => onStop(run.id)}>
+                ■ {t("stop")}
+              </Button>
+              {isLead && onPause && onResume && (
+                <JobPauseResume
+                  status={run.status}
+                  isLead
+                  busy={pauseBusy}
+                  onPause={() => onPause(run.id)}
+                  onResume={() => onResume(run.id)}
+                />
+              )}
+            </>
           ) : (
             <>
               {onRetryErrors && hasErrors && (

@@ -125,18 +125,57 @@ def _strip_margin_linenumbers(lines: list[str]) -> list[str]:
     return [line for i, line in enumerate(lines) if i not in margin]
 
 
+def _strip_page_furniture(pages: list[list[str]]) -> list[str]:
+    """Retire les numéros de page en header/footer : un
+    entier pur en première ou dernière ligne d'une page n'est effacé que si le
+    motif se répète sur ≥ 2 pages avec une progression +1/+5 (≥ 70 %) — et
+    jamais la première ni la dernière ligne du corpus tout entier. Les pages
+    d'une seule ligne et les nombres isolés en milieu de page (« 42 » d'un
+    tableau, « -1 ») sont conservés : dans le doute, on conserve."""
+    if len(pages) < 2:
+        return [line for page in pages for line in page]
+
+    def edge_values(take) -> list[int | None]:
+        out: list[int | None] = []
+        for page in pages:
+            line = take(page).strip() if page else ""
+            out.append(int(line) if _MARGIN_NUM.match(line) else None)
+        return out
+
+    def pattern_ok(values: list[int | None]) -> bool:
+        vals = [v for v in values if v is not None]
+        if len(vals) < 2:
+            return False
+        steps = sum(1 for a, b in pairwise(vals) if b - a in (1, 5))
+        return steps >= 0.7 * (len(vals) - 1)
+
+    headers = edge_values(lambda page: page[0])
+    footers = edge_values(lambda page: page[-1])
+    header_ok, footer_ok = pattern_ok(headers), pattern_ok(footers)
+    flat: list[str] = []
+    for i, page in enumerate(pages):
+        if len(page) >= 2:
+            if header_ok and headers[i] is not None and i != 0:
+                page = page[1:]  # jamais en début de corpus
+            if footer_ok and footers[i] is not None and i != len(pages) - 1:
+                page = page[:-1]  # jamais en fin de corpus
+        flat += page
+    return flat
+
+
 def pdf_to_sections(data) -> list[dict]:
     """PDF text (bytes or an open PdfReader) → [{title, kind, text}] split at the
-    usual headings (IMRaD); margin line numbers of preprints are stripped
-    (_strip_margin_linenumbers, spec 2026-12-07)."""
+    usual headings (IMRaD); header/footer page numbers and margin line numbers of
+    preprints are stripped (_strip_page_furniture per page, then
+    _strip_margin_linenumbers — specs 2026-12-07, 2026-12-08)."""
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(data)) if isinstance(data, bytes) else data
-    lines: list[str] = []
+    pages: list[list[str]] = []
     for page in reader.pages[:MAX_PDF_PAGES]:
         # NUL is forbidden in Postgres JSONB ("unsupported Unicode escape sequence")
-        lines += (page.extract_text() or "").replace("\x00", "").splitlines()
-    return text_to_sections(_strip_margin_linenumbers(lines))
+        pages.append((page.extract_text() or "").replace("\x00", "").splitlines())
+    return text_to_sections(_strip_margin_linenumbers(_strip_page_furniture(pages)))
 
 
 def pdf_sections_and_pages(data: bytes) -> tuple[list[dict], int]:

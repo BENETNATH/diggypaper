@@ -198,10 +198,76 @@ async def cancel_benchmark(
     run = await db.get(BenchmarkRun, run_id)
     if run is None or run.project_id != project_id:
         raise HTTPException(status_code=404, detail="benchmark run not found")
-    if run.status not in (BenchmarkStatus.PENDING, BenchmarkStatus.RUNNING):
+    if run.status not in (
+        BenchmarkStatus.PENDING,
+        BenchmarkStatus.RUNNING,
+        BenchmarkStatus.PAUSED,  # annuler un benchmark en pause est possible (R8)
+    ):
         raise HTTPException(status_code=409, detail="benchmark not in progress")
     run.status = BenchmarkStatus.FAILED
     await db.commit()
+    return _run_payload(run)
+
+
+async def _pausable_run(
+    db: AsyncSession, project_id: uuid.UUID, run_id: uuid.UUID, user: User
+) -> BenchmarkRun:
+    """Charge un run pour pause/resume (spec 2026-12-08-pause-reprise-jobs §5.1) :
+    404 run inconnu, 403 run d'un autre projet."""
+    await _require_project_member(db, project_id, user)
+    await _require_lead(db, project_id, user)
+    run = await db.get(BenchmarkRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="benchmark run not found")
+    if run.project_id != project_id:
+        raise HTTPException(status_code=403, detail="benchmark run not in this project")
+    return run
+
+
+@router.post("/{project_id}/benchmarks/{run_id}/pause")
+async def pause_benchmark(
+    project_id: uuid.UUID, run_id: uuid.UUID, db: DbDep, user: UserDep
+) -> dict:
+    """Met en pause un benchmark PENDING/RUNNING (R1) : le worker s'arrête à la
+    frontière d'article suivante (même chemin que cancel, R2) ; les prédictions
+    déjà calculées sont conservées et sautées à la reprise (R3/R4)."""
+    run = await _pausable_run(db, project_id, run_id, user)
+    if run.status not in (BenchmarkStatus.PENDING, BenchmarkStatus.RUNNING):
+        raise HTTPException(status_code=409, detail="benchmark not in progress")
+    run.status = BenchmarkStatus.PAUSED
+    await db.commit()
+    return _run_payload(run)
+
+
+@router.post(
+    "/{project_id}/benchmarks/{run_id}/resume",
+    dependencies=[Depends(_rate_limit_dependency("benchmark", BENCHMARK_RATE_LIMIT))],
+)
+async def resume_benchmark(
+    project_id: uuid.UUID, run_id: uuid.UUID, db: DbDep, user: UserDep
+) -> dict:
+    """Reprend un benchmark en pause (R4) : le MÊME run est re-queue depuis son
+    checkpoint (prédictions déjà calculées sautées, résultats existants réutilisés).
+    R5 : garde « un benchmark à la fois » + rate-limit miroir du trigger. Risque
+    hérité (R6) : broker down au resume → run PENDING orphelin, comme au trigger."""
+    run = await _pausable_run(db, project_id, run_id, user)
+    if run.status != BenchmarkStatus.PAUSED:
+        raise HTTPException(status_code=409, detail="benchmark is not paused")
+    active = (
+        await db.execute(
+            select(BenchmarkRun.id)
+            .where(
+                BenchmarkRun.project_id == project_id,
+                BenchmarkRun.status.in_([BenchmarkStatus.PENDING, BenchmarkStatus.RUNNING]),
+            )
+            .limit(1)
+        )
+    ).first()
+    if active is not None:
+        raise HTTPException(status_code=409, detail="benchmark already in progress")
+    run.status = BenchmarkStatus.PENDING
+    await db.commit()
+    benchmark_task.delay(str(run.id))
     return _run_payload(run)
 
 

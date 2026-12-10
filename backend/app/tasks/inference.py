@@ -231,9 +231,11 @@ async def _run_inference(
                 InferenceJobStatus.FAILED,
                 InferenceJobStatus.COMPLETED,
                 InferenceJobStatus.RUNNING,
+                InferenceJobStatus.PAUSED,
             ):
-                # Redelivery: job already closed, or already in flight in another process
-                # (a worker restart first goes RUNNING → FAILED).
+                # Redelivery: job already closed, paused (resume re-queues it), or
+                # already in flight in another process (a worker restart first goes
+                # RUNNING → FAILED).
                 return {}
             try:
                 registry = {
@@ -640,7 +642,9 @@ async def _do_inference(
             job.model_info = {**job.model_info, stage: {**snap, "version": version}}
 
     async def cancelled() -> bool:
-        # Stop requested from the UI (POST …/inference/cancel: FAILED status in the database).
+        # Stop or pause requested from the UI (POST …/inference/cancel → FAILED,
+        # …/jobs/{id}/pause → PAUSED, spec 2026-12-08-pause-reprise-jobs R2): the
+        # job ends at the next article boundary (the article in flight finishes).
         status = (
             await session.execute(select(InferenceJob.status).where(InferenceJob.id == job.id))
         ).scalar_one_or_none()
@@ -648,7 +652,7 @@ async def _do_inference(
         # model call (blocks a migration's ALTER TABLE). Nothing pending here (each article
         # ends with a commit) and expire_on_commit=False keeps the loaded objects usable.
         await session.commit()
-        return status == InferenceJobStatus.FAILED
+        return status in (InferenceJobStatus.FAILED, InferenceJobStatus.PAUSED)
 
     for article in articles:
         if await cancelled():

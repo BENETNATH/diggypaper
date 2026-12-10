@@ -10,6 +10,8 @@ import {
   completeFulltext,
   listJobs,
   getProject,
+  pauseImportJob,
+  resumeImportJob,
   ImportJob,
   Project,
 } from "@/lib/api";
@@ -23,6 +25,7 @@ import { ReferencesImport } from "@/components/ReferencesImport";
 import { CitationExpand } from "@/components/CitationExpand";
 import { ConnectorUpload } from "@/components/ConnectorUpload";
 import { QueryAssistant } from "@/components/QueryAssistant";
+import { JobPauseResume } from "@/components/JobPauseResume";
 import { sourceLabel, sourceName } from "@/lib/source";
 import { useApiError } from "@/lib/errorMsg";
 import { Button } from "@/components/ui/Button";
@@ -34,7 +37,21 @@ import { Modal } from "@/components/ui/Modal";
 const num = (v: unknown): number => (typeof v === "number" ? v : 0);
 
 /** Readable progress of a job: phase, percentage, counters. */
-function JobProgress({ job, onRetry }: { job: ImportJob; onRetry?: (job: ImportJob) => void }) {
+function JobProgress({
+  job,
+  onRetry,
+  isLead,
+  busy,
+  onPause,
+  onResume,
+}: {
+  job: ImportJob;
+  onRetry?: (job: ImportJob) => void;
+  isLead: boolean;
+  busy: boolean;
+  onPause: () => void;
+  onResume: () => void;
+}) {
   const t = useTranslations("import");
   const tj = useTranslations("jobs");
   const toError = useApiError();
@@ -69,7 +86,16 @@ function JobProgress({ job, onRetry }: { job: ImportJob; onRetry?: (job: ImportJ
         <code className="min-w-0 truncate text-xs text-muted">
           {job.kind === "fulltext" ? t("fulltextJob") : job.kind === "references" ? t("refsJob") : job.kind === "citations" ? t("citJob") : job.query}
         </code>
-        <Badge color={statusColor(job.status)}>{tj(`status_${job.status}`)}</Badge>
+        <div className="flex items-center gap-2">
+          <JobPauseResume
+            status={job.status}
+            isLead={isLead}
+            busy={busy}
+            onPause={onPause}
+            onResume={onResume}
+          />
+          <Badge color={statusColor(job.status)}>{tj(`status_${job.status}`)}</Badge>
+        </div>
       </div>
       {active && <ProgressBar value={value} label={label} />}
       {job.kind === "fulltext" && job.status === "COMPLETED" && (
@@ -179,6 +205,7 @@ function ImportContent() {
   const [cap, setCap] = useState(Infinity); // import cap of the instance (unlimited: beyond 1e9)
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [jobBusy, setJobBusy] = useState(false); // pause/resume of a job card
   const [watching, setWatching] = useState(false); // active tracking (import launched or running)
   // spec clarte-3 R8: a >1000-result import confirms through the Modal (was window.confirm).
   const [bigOpen, setBigOpen] = useState(false);
@@ -301,6 +328,34 @@ function ImportContent() {
       setError(toError(err));
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  /** Pause / resume d'un job d'import (spec 2026-12-08-pause-reprise-jobs) : lead
+   *  uniquement ; le progrès est conservé, le resume rejoue les mêmes paramètres. */
+  async function handlePauseJob(job: ImportJob) {
+    setJobBusy(true);
+    setError(null);
+    try {
+      await pauseImportJob(projectId, job.id);
+      await load();
+    } catch (err) {
+      setError(toError(err));
+    } finally {
+      setJobBusy(false);
+    }
+  }
+
+  async function handleResumeJob(job: ImportJob) {
+    setJobBusy(true);
+    setError(null);
+    try {
+      await resumeImportJob(projectId, job.id);
+      await load();
+    } catch (err) {
+      setError(toError(err));
+    } finally {
+      setJobBusy(false);
     }
   }
 
@@ -485,7 +540,14 @@ function ImportContent() {
           <ul className="divide-y divide-border">
             {[...jobs].reverse().map((j, i) => (
               <li key={j.id} className="py-3">
-                <JobProgress job={j} onRetry={i === 0 && !activeJob && !watching ? handleRetry : undefined} />
+                <JobProgress
+                  job={j}
+                  onRetry={i === 0 && !activeJob && !watching ? handleRetry : undefined}
+                  isLead={isLead}
+                  busy={jobBusy}
+                  onPause={() => void handlePauseJob(j)}
+                  onResume={() => void handleResumeJob(j)}
+                />
                 {i === 0 && j.status === "COMPLETED" && !polling && (
                   <Link
                     href={withSearch(`/projects/${projectId}/articles`, searchId)}

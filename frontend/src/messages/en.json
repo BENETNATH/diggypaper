@@ -29,7 +29,10 @@
     "status_COMPLETED": "Completed",
     "status_FAILED": "Failed",
     "kind_fulltext": "Full text",
-    "status_CANCELLED": "Cancelled"
+    "status_CANCELLED": "Cancelled",
+    "status_PAUSED": "Paused",
+    "pause": "Pause",
+    "resume": "Resume"
   },
   "activity": {
     "title": "Recent activity",

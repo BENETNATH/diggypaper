@@ -29,7 +29,10 @@
     "status_COMPLETED": "Fertig",
     "status_FAILED": "Gescheitert",
     "kind_fulltext": "Volltext",
-    "status_CANCELLED": "Abgebrochen"
+    "status_CANCELLED": "Abgebrochen",
+    "status_PAUSED": "Pausiert",
+    "pause": "Pause",
+    "resume": "Fortsetzen"
   },
   "activity": {
     "title": "Letzte Aktivität",
