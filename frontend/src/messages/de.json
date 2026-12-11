@@ -841,6 +841,7 @@
     "runUnnamed": "unbenannt",
     "runLot": "Los von {n}",
     "runAnalysed": "{x}/{y} analysiert",
+    "runNewInRun": "{n} Neue in diesem Lauf",
     "runBreakAccepted": "{n} automatisch akzeptiert",
     "runBreakRejected": "{n} automatisch verworfen",
     "runBreakReview": "{n} zur Nachprüfung",

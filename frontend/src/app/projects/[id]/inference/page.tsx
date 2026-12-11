@@ -47,6 +47,7 @@ import { JobPauseResume } from "@/components/JobPauseResume";
 import { Menu, MenuNote, MenuItem, MenuSeparator } from "@/components/ui/Menu";
 import { ChatRagPanel } from "@/components/ChatRagPanel";
 import { smoothScrollIntoView } from "@/lib/motion";
+import { runProgress } from "@/lib/run-progress";
 import { cleanSelection, nextAutoName, runStatusKey, withSearch } from "@/lib/search";
 import {
   notifySearchesChanged,
@@ -55,7 +56,6 @@ import {
   useSearches,
 } from "@/lib/useSearch";
 
-const num = (v: unknown): number => (typeof v === "number" ? v : 0);
 const cleanFields = (fields: SchemaField[]): SchemaField[] =>
   fields.map((f) => ({
     ...f,
@@ -157,8 +157,7 @@ function RunRow({
   const tj = useTranslations("jobs");
   const tc = useTranslations("common");
   const status = runStatusKey(j);
-  const x = j.n_predictions ?? num(j.result?.done);
-  const y = num(j.result?.total) || lot;
+  const { done: x, total: y, fresh } = runProgress(j, lot);
   const date = j.created_at ? new Date(j.created_at).toLocaleDateString(locale) : null;
   // COMPLETED only: the triage breakdown, non-zero parts joined (spec R3).
   const parts: string[] = [];
@@ -184,6 +183,14 @@ function RunRow({
             <span>{t("runLot", { n: lot })}</span>
             {" · "}
             <span>{t("runAnalysed", { x, y })}</span>
+            {/* spec 2026-12-11-run-card-compteur-done R3: a resumed run reuses predictions —
+                only then spell out the share created by this run. */}
+            {x > fresh && (
+              <>
+                {" · "}
+                <span>{t("runNewInRun", { n: fresh })}</span>
+              </>
+            )}
             {date ? (
               <>
                 {" · "}
@@ -843,8 +850,10 @@ function AnalyseContent() {
   if (!current || jobs === null) return <Skeleton rows={4} />;
 
   const shownRunName = runName ?? nextAutoName(jobs.map((j) => j.name));
-  const runLabel = (j: InferenceJob) =>
-    `${j.name ?? t("runUnnamed")} · ${j.model_used} · ${j.n_predictions ?? num(j.result?.done)}/${num(j.result?.total) || current.lot_size}`;
+  const runLabel = (j: InferenceJob) => {
+    const { done, total } = runProgress(j, current.lot_size);
+    return `${j.name ?? t("runUnnamed")} · ${j.model_used} · ${done}/${total}`;
+  };
 
   return (
     <div className="flex flex-col gap-4">

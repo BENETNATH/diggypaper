@@ -841,6 +841,7 @@
     "runUnnamed": "sans nom",
     "runLot": "lot de {n}",
     "runAnalysed": "{x}/{y} analysés",
+    "runNewInRun": "{n} nouveaux dans ce run",
     "runBreakAccepted": "{n} auto-acceptés",
     "runBreakRejected": "{n} auto-écartés",
     "runBreakReview": "{n} à relire",
