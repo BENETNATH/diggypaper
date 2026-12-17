@@ -1669,6 +1669,14 @@ export const getCrateExport = (projectId: string, searchId?: string): Promise<Cr
 export const crateDownloadUrl = (projectId: string, jobId: string): string =>
   `${API_BASE}/projects/${projectId}/export/crate/${jobId}/download`;
 
+/** Excel (.xlsx): same background pattern as the RO-Crate (spec 2026-12-17). */
+export const startXlsxExport = (projectId: string, searchId?: string): Promise<CrateExport> =>
+  request(`/projects/${projectId}/export/xlsx${qs({ search: searchId })}`, { method: "POST" });
+export const getXlsxExport = (projectId: string, searchId?: string): Promise<CrateExport | null> =>
+  request(`/projects/${projectId}/export/xlsx${qs({ search: searchId })}`);
+export const xlsxDownloadUrl = (projectId: string, jobId: string): string =>
+  `${API_BASE}/projects/${projectId}/export/xlsx/${jobId}/download`;
+
 // --- Account administration --------------------------------------------------
 
 export interface AdminUser {

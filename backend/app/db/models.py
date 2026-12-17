@@ -389,7 +389,8 @@ class ArticleFile(Base):
 
 
 class ExportJob(Base):
-    """Background RO-Crate export: the zip is written to EXPORT_DIR (shared volume)."""
+    """Background export (RO-Crate zip or Excel xlsx): the file is written to
+    EXPORT_DIR (shared volume)."""
 
     __tablename__ = "export_jobs"
     __table_args__ = (Index("ix_export_jobs_project_id", "project_id"),)
@@ -405,6 +406,8 @@ class ExportJob(Base):
     search_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("searches.id", ondelete="CASCADE")
     )
+    # crate | xlsx — family of the generated file (migration 0049).
+    kind: Mapped[str] = mapped_column(String, nullable=False, server_default="crate")
     # PENDING | RUNNING | COMPLETED | FAILED
     status: Mapped[str] = mapped_column(String, server_default="PENDING")
     # {done, total} while RUNNING, then {size, articles, pdf, text}

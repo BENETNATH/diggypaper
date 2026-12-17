@@ -1,7 +1,6 @@
 """XLSX export of a project: corpus + analysis results + human re-read + parameters."""
 
 import asyncio
-import hashlib
 import io
 import json
 import os
@@ -20,7 +19,7 @@ from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
-from sqlalchemy import false, func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crate, prisma, references
@@ -31,20 +30,16 @@ from app.api.v1.projects import (
     _require_project_member,
     article_filter,
 )
-from app.core.config import get_settings
 from app.db.models import (
     Article,
     ArticleFile,
-    ArticlePrediction,
     ExportJob,
-    HumanAnnotation,
-    ImportJob,
-    InferenceJob,
     ModelRegistry,
     PromptTemplate,
     Search,
     User,
 )
+from app.exports import load_export_data
 from app.result_text import display_value
 from app.schema import project_fields
 from app.searches import (
@@ -244,113 +239,11 @@ def build_workbook(
 
 
 async def _load(db: AsyncSession, project, where=None, search=None, user=None):
-    """Articles + last prediction / annotations per article + jobs, those of ``search`` (default:
-    the whole initial search).
-
-    Blind search: per-caller annotation mask — if the requester no longer exists
-    (orphan job), no human annotation is returned."""
-    search = search or await default_search(db, project)
-    articles = (
-        (
-            await db.execute(
-                select(Article)
-                .where(*(where or [lot_condition(search)]))
-                .order_by(Article.created_at, Article.id)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    ids = [a.id for a in articles]
-    # Pas d'`article_id IN (ids)` matérialisé : un lot de 62 085 articles dépasse les
-    # 32 767 paramètres bind d'asyncpg (même classe que le fix resume, tasks/inference.py)
-    # — le filtre lot part en sous-requête serveur, nombre de paramètres constant.
-    lot = select(Article.id).where(*(where or [lot_condition(search)]))
-    preds: dict = {}
-    annos: dict = {}
-    if ids:
-        for p in (
-            await db.execute(
-                select(ArticlePrediction)
-                .where(
-                    ArticlePrediction.article_id.in_(lot),
-                    in_search(ArticlePrediction.search_id, search),
-                )
-                .order_by(ArticlePrediction.created_at.nulls_first(), ArticlePrediction.id)
-            )
-        ).scalars():
-            preds[p.article_id] = p  # the most recent wins
-        if search.kind == "blind":
-            preds = {}  # blind sample: the AI answers do not come out
-            # per-caller mask: only the requester's own reviews leave the project —
-            # and if the requester no longer exists (orphan job, FK SET NULL),
-            # no review leaves the project at all.
-            blind_annos = (HumanAnnotation.user_id == user.id,) if user else (false(),)
-        else:
-            blind_annos = ()
-        for h in (
-            await db.execute(
-                select(HumanAnnotation)
-                .where(
-                    HumanAnnotation.article_id.in_(lot),
-                    in_search(HumanAnnotation.search_id, search),
-                    *blind_annos,
-                )
-                .order_by(HumanAnnotation.created_at.nulls_first(), HumanAnnotation.id)
-            )
-        ).scalars():
-            annos.setdefault(h.article_id, []).append(h)
-        reviewers = {
-            u.id: u
-            for u in (
-                await db.execute(
-                    select(User).where(
-                        User.id.in_({h.user_id for hs in annos.values() for h in hs if h.user_id})
-                    )
-                )
-            ).scalars()
-        }
-        salt = get_settings().anon_salt
-        for hs in annos.values():
-            for h in hs:
-                u = reviewers.get(h.user_id)
-                h.reviewer = (u.full_name or u.email) if u else None  # name for results.xlsx
-                # metadata.json: project-scoped pseudonym, derived from the same salted
-                # digest kept at account deletion (``annotator_hash``).
-                digest = h.annotator_hash or (
-                    hashlib.sha256((salt + u.email).encode("utf-8")).hexdigest() if u else None
-                )
-                h.reviewer_ref = crate.reviewer_reference(project.id, digest)
-    import_jobs = (
-        (
-            await db.execute(
-                select(ImportJob)
-                .where(
-                    ImportJob.project_id == project.id,
-                    or_(ImportJob.kind.is_(None), ImportJob.kind != "fulltext"),
-                )
-                .order_by(ImportJob.created_at)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    inf_job = (
-        (
-            await db.execute(
-                select(InferenceJob)
-                .where(
-                    InferenceJob.project_id == project.id,
-                    in_search(InferenceJob.search_id, search),
-                )
-                .order_by(InferenceJob.created_at.desc())
-                .limit(1)
-            )
-        )
-        .scalars()
-        .first()
-    )
-    return articles, preds, annos, import_jobs, inf_job
+    """Thin wrapper on the shared loader (``app.exports.load_export_data``, spec
+    2026-12-17-export-xlsx-async §2): identical rows, same signature as before
+    the extraction — the dataclass also carries the blind flag."""
+    data = await load_export_data(db, project, search=search, user=user, where=where)
+    return data.articles, data.preds, data.annos, data.import_jobs, data.inf_job
 
 
 def _slug(project) -> str:
@@ -791,11 +684,17 @@ def _export_payload(job: ExportJob) -> dict:
     }
 
 
-async def _latest_export(db: AsyncSession, project_id: uuid.UUID, search=None) -> ExportJob | None:
-    """Last export of the project (or of this search if ``search`` is given)."""
+async def _latest_export(
+    db: AsyncSession, project_id: uuid.UUID, search=None, kind: str | None = None
+) -> ExportJob | None:
+    """Last export of the project (or of this search if ``search`` is given), of
+    this ``kind`` if given — the status GETs filter by kind, the POSTs do not
+    (one export at a time per project, R3)."""
     cond = [ExportJob.project_id == project_id]
     if search is not None:
         cond.append(in_search(ExportJob.search_id, search))
+    if kind is not None:
+        cond.append(ExportJob.kind == kind)
     return (
         (
             await db.execute(
@@ -849,7 +748,7 @@ async def get_crate_export(
 ) -> dict | None:
     """Last RO-Crate export of the search (status, progress, downloadable?)."""
     project = await _require_project_member(db, project_id, user)
-    job = await _latest_export(db, project_id, await get_search(db, project, search))
+    job = await _latest_export(db, project_id, await get_search(db, project, search), kind="crate")
     return _export_payload(job) if job else None
 
 
@@ -859,7 +758,13 @@ async def download_crate(
 ) -> FileResponse:
     project = await _require_project_member(db, project_id, user)
     job = await db.get(ExportJob, job_id)
-    if job is None or job.project_id != project.id or job.status != "COMPLETED" or not job.filename:
+    if (
+        job is None
+        or job.project_id != project.id
+        or job.kind != "crate"
+        or job.status != "COMPLETED"
+        or not job.filename
+    ):  # same 404 for every mismatch (incl. a wrong-kind id): no type oracle
         raise HTTPException(status_code=404, detail="export not found")
     path = Path(export_dir()) / job.filename
     if not path.is_file():  # purged (over 7 days): rerun needed
@@ -867,3 +772,76 @@ async def download_crate(
     return FileResponse(
         path, media_type="application/zip", filename=f"{_slug(project)}-ro-crate.zip"
     )
+
+
+# --- Excel export, asynchronous (spec 2026-12-17-export-xlsx-async §3) -------------
+# Same pattern as the RO-Crate above: POST 202 + worker task + e-mail at the end,
+# status and download of the last job. The sync route GET /{project_id}/export.xlsx
+# is kept as-is (R9) — a 62 k-article lot no longer builds inside the API process.
+
+
+@router.post(
+    "/{project_id}/export/xlsx",
+    status_code=202,
+    dependencies=[Depends(rate_limit_user("export_xlsx", 10))],
+)
+async def start_xlsx_export(
+    project_id: uuid.UUID, db: DbDep, user: UserDep, search: uuid.UUID | None = None
+) -> dict:
+    """Launches the Excel export in the background (e-mail at the end); only one
+    export at a time per project — the check has no kind filter (R3)."""
+    from app.tasks.export import xlsx_export_task
+
+    project = await _require_project_member(db, project_id, user)
+    job = await _latest_export(db, project.id)
+    scope = await get_search(db, project, search)
+    if (
+        job is not None
+        and job.status in ("PENDING", "RUNNING")
+        and (job.search_id or (await default_search(db, project)).id) != scope.id
+    ):  # one export at a time per project: do not silently return another search's
+        raise HTTPException(status_code=409, detail="another export is in progress")
+    if job is None or job.status not in ("PENDING", "RUNNING"):
+        job = ExportJob(
+            project_id=project.id,
+            user_id=user.id,
+            search_id=scope.id,
+            kind="xlsx",
+            status="PENDING",
+        )
+        db.add(job)
+        await db.commit()
+        await db.refresh(job)
+        xlsx_export_task.delay(str(job.id))
+        await db.refresh(job)
+    return _export_payload(job)
+
+
+@router.get("/{project_id}/export/xlsx")
+async def get_xlsx_export(
+    project_id: uuid.UUID, db: DbDep, user: UserDep, search: uuid.UUID | None = None
+) -> dict | None:
+    """Last Excel export of the search (status, progress, downloadable?)."""
+    project = await _require_project_member(db, project_id, user)
+    job = await _latest_export(db, project_id, await get_search(db, project, search), kind="xlsx")
+    return _export_payload(job) if job else None
+
+
+@router.get("/{project_id}/export/xlsx/{job_id}/download")
+async def download_xlsx(
+    project_id: uuid.UUID, job_id: uuid.UUID, db: DbDep, user: UserDep
+) -> FileResponse:
+    project = await _require_project_member(db, project_id, user)
+    job = await db.get(ExportJob, job_id)
+    if (
+        job is None
+        or job.project_id != project.id
+        or job.kind != "xlsx"
+        or job.status != "COMPLETED"
+        or not job.filename
+    ):  # same 404 for every mismatch (incl. a wrong-kind id): no type oracle
+        raise HTTPException(status_code=404, detail="export not found")
+    path = Path(export_dir()) / job.filename
+    if not path.is_file():  # purged (over 7 days): rerun needed
+        raise HTTPException(status_code=410, detail="export expired")
+    return FileResponse(path, media_type=_XLSX, filename=f"{_slug(project)}-export.xlsx")
