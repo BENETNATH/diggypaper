@@ -459,7 +459,7 @@
     "exportZipReady": "Zip herunterladen ({mb} MB, {articles} Artikel, {pdf} PDFs) – 7 Tage gültig",
     "exportZipFailed": "Der Export ist fehlgeschlagen: bitte erneut starten.",
     "exportXlsxAsync": "Excel (.xlsx) – wird im Hintergrund erstellt",
-    "exportXlsxRunning": "Excel-Export läuft: {done} / {total} Artikel.",
+    "exportXlsxRunning": "Export läuft: {done} / {total} Artikel.",
     "exportXlsxMail": "Sie können die Seite verlassen: Eine E-Mail meldet, wenn es fertig ist (falls E-Mail konfiguriert ist).",
     "exportXlsxReady": "Excel-Datei herunterladen ({mb} MB, {articles} Artikel) – 7 Tage gültig",
     "exportXlsxFailed": "Der Excel-Export ist fehlgeschlagen: bitte erneut starten.",

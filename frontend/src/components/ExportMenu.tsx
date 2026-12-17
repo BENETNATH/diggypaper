@@ -51,6 +51,10 @@ export function ExportMenu({
   }, [projectId, user]);
   const [job, setJob] = useState<CrateExport | null>(null);
   const [xlsxJob, setXlsxJob] = useState<CrateExport | null>(null);
+  // Clés de re-armement des boucles de polling : incrémentées à chaque tentative
+  // planifiée (succès OU échec) pour qu'un fetch en échec ne tue plus la boucle.
+  const [cratePollTick, setCratePollTick] = useState(0);
+  const [xlsxPollTick, setXlsxPollTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
   // Options tabulaires (spec 2026-12-17-export-tabulaire R10) : les défauts sont
   // le comportement actuel — rien de plus n'est envoyé tant que l'user ne change rien.
@@ -80,25 +84,30 @@ export function ExportMenu({
   const busy = job?.status === "PENDING" || job?.status === "RUNNING";
   const xlsxBusy = xlsxJob?.status === "PENDING" || xlsxJob?.status === "RUNNING";
 
-  // While a job is in flight: re-poll every 3 s (a failed fetch stops the loop, like before).
+  // While a job is in flight: re-poll every 3 s. A failed fetch does NOT stop the loop:
+  // the poll tick increments on every attempt (success or failure) and is part of the
+  // deps, so the effect always re-arms the next fetch while busy stays true; the last
+  // known state stays displayed between failures (spec 2026-12-17-export-menu-polling §1).
   useEffect(() => {
     if (!busy) return;
     const id = setTimeout(() => {
       getCrateExport(projectId, searchId)
         .then(setJob)
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => setCratePollTick((n) => n + 1));
     }, 3000);
     return () => clearTimeout(id);
-  }, [busy, projectId, searchId, job]);
+  }, [busy, projectId, searchId, job, cratePollTick]);
   useEffect(() => {
     if (!xlsxBusy) return;
     const id = setTimeout(() => {
       getXlsxExport(projectId, searchId)
         .then(setXlsxJob)
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => setXlsxPollTick((n) => n + 1));
     }, 3000);
     return () => clearTimeout(id);
-  }, [xlsxBusy, projectId, searchId, xlsxJob]);
+  }, [xlsxBusy, projectId, searchId, xlsxJob, xlsxPollTick]);
 
   async function start() {
     setError(null);

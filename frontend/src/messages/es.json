@@ -459,7 +459,7 @@
     "exportZipReady": "Descargar el zip ({mb} MB, {articles} artículos, {pdf} PDF) – válido 7 días",
     "exportZipFailed": "La exportación falló: vuelva a lanzarla.",
     "exportXlsxAsync": "Excel (.xlsx) – preparado en segundo plano",
-    "exportXlsxRunning": "Exportación Excel en curso: {done} / {total} artículos.",
+    "exportXlsxRunning": "Export en preparación: {done} / {total} artículos.",
     "exportXlsxMail": "Puede dejar la página: un correo le avisará cuando esté listo (si el correo está configurado).",
     "exportXlsxReady": "Descargar el archivo Excel ({mb} MB, {articles} artículos) – válido 7 días",
     "exportXlsxFailed": "La exportación Excel falló: vuelva a lanzarla.",

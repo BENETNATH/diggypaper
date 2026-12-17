@@ -82,6 +82,44 @@ describe("ExportMenu — async xlsx export", () => {
     }
   });
 
+  it("polling survives a failed fetch: the loop re-arms and the state follows the last successful poll", async () => {
+    jest.useFakeTimers();
+    try {
+      getX
+        .mockResolvedValueOnce(job({ status: "RUNNING", result: { done: 1, total: 62085 } })) // visit
+        .mockRejectedValueOnce(new Error("network down")) // re-poll 1 → échec
+        .mockResolvedValue(
+          job({
+            id: "j3", // id différentiable : prouve que le state final vient du 3e fetch
+            status: "COMPLETED",
+            result: { articles: 62085, size: 5242880 },
+            download: true,
+          })
+        );
+      await openMenu();
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(0); // fetch du statut au visit
+      });
+      expect(getX).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3000); // re-poll → REJET
+      });
+      expect(getX).toHaveBeenCalledTimes(2);
+      // §1 : un fetch en échec ne tue plus la boucle — le 3e appel a bien lieu.
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3000); // re-poll après l'échec
+      });
+      expect(getX).toHaveBeenCalledTimes(3);
+      const link = await screen.findByRole("menuitem", { name: /exportXlsxReady/ });
+      expect(link).toHaveAttribute(
+        "href",
+        expect.stringContaining("/projects/p1/export/xlsx/j3/download")
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("FAILED shows the failure note", async () => {
     getX.mockResolvedValue(job({ status: "FAILED" }));
     await openMenu();
