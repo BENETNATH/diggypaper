@@ -1,6 +1,9 @@
-"""XLSX export of a project: corpus + analysis results + human re-read + parameters."""
+"""Tabular export of a project (xlsx | csv | csv.gz): corpus + analysis results
++ human re-read + parameters."""
 
 import asyncio
+import csv
+import gzip
 import io
 import json
 import os
@@ -58,6 +61,15 @@ DbDep = Annotated[AsyncSession, Depends(get_db)]
 UserDep = Annotated[User, Depends(get_current_user)]
 
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+EXPORT_FORMATS = "^(xlsx|csv|csv\\.gz)$"  # POST ?format= (spec 2026-12-17-export-tabulaire R1)
+EXPORT_PRESETS = "^(full|lite)$"  # POST ?preset= (R7)
+_TABULAR_KINDS = ("xlsx", "csv", "csv.gz")  # kinds d'ExportJob des routes tabulaires (R2/R3)
+_DL_META = {  # par kind : (Content-Type, suffixe du nom de fichier) (R3)
+    "xlsx": (_XLSX, ".xlsx"),
+    "csv": ("text/csv; charset=utf-8", ".csv"),
+    "csv.gz": ("application/gzip", ".csv.gz"),
+}
 
 
 def export_dir() -> str:
@@ -118,13 +130,14 @@ def _import_source(job) -> str:
     return "per-article sources" if job.kind in ("references", "crate") else "not recorded"
 
 
-def build_workbook(
-    project, articles, preds, annos, import_jobs, inf_job, user_email, blind: bool = False
-) -> bytes:
-    fields = project_fields(project)
-    wb = Workbook()
-
-    # --- Results: one line per article -----------------------------------
+def _results_table(
+    fields: list[dict], articles, preds: dict, annos: dict, preset: str = "full"
+) -> tuple[list, list]:
+    """(en-tête, lignes) de la feuille Results — partagés par le classeur et le
+    CSV (spec 2026-12-17-export-tabulaire R4/R7) : mêmes colonnes, une ligne par
+    article. ``preset="lite"`` retire EXACTEMENT « Extracts (AI) » et
+    « Reasoning (AI) » (en-tête + données)."""
+    lite = preset == "lite"
     header = ["PMID", "PMCID", "DOI", "Title", "Publication date", "Journal"]
     header += ["First author", "Last author", "Authors", "Publication types", "Language"]
     header += ["DOI link", "Full text / PDF link", "Source", "Source identifier"]
@@ -132,7 +145,9 @@ def build_workbook(
     header += ["Model identifier", "Model version", "AI decision"]
     header += [f"AI · {f['label']}" for f in fields]
     header += [f"Confidence · {f['label']}" for f in fields]
-    header += ["Extracts (AI)", "Reasoning (AI)", "Human annotations", "Final status"]
+    if not lite:
+        header += ["Extracts (AI)", "Reasoning (AI)"]
+    header += ["Human annotations", "Final status"]
     header += ["Reviewed by", "Review status", "Reviewed on"]
     header += [f"Human · {f['label']}" for f in fields] + ["Human notes", "Abstract"]
     rows = []
@@ -155,7 +170,8 @@ def build_workbook(
         row += [pd_.get("decision")]
         row += [pd_.get(f["key"]) for f in fields]
         row += [(pd_.get("field_confidence") or {}).get(f["key"]) for f in fields]
-        row += [(p.evidence_quotes if p else None), pd_.get("reasoning_summary")]
+        if not lite:
+            row += [(p.evidence_quotes if p else None), pd_.get("reasoning_summary")]
         row += [len(hs), final]
         row += [
             getattr(h, "reviewer", None),
@@ -165,6 +181,24 @@ def build_workbook(
         row += [hd.get(f["key"]) for f in fields]
         row += [h.notes if h else None, a.abstract]
         rows.append(row)
+    return header, rows
+
+
+def build_workbook(
+    project,
+    articles,
+    preds,
+    annos,
+    import_jobs,
+    inf_job,
+    user_email,
+    blind: bool = False,
+    preset: str = "full",
+) -> bytes:
+    fields = project_fields(project)
+    header, rows = _results_table(fields, articles, preds, annos, preset)
+    wb = Workbook()
+
     ws = wb.active
     ws.title = "Results"
     _sheet(ws, header, rows, {4: 60, 5: 12, 6: 28, 9: 40})
@@ -236,6 +270,23 @@ def build_workbook(
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def build_csv(project, articles, preds, annos, fh, preset: str = "full", gz: bool = False) -> None:
+    """CSV de la même table que le classeur (spec 2026-12-17-export-tabulaire R4) :
+    mêmes colonnes (``_results_table``), séparateur «;», utf-8-sig (BOM),
+    QUOTE_MINIMAL — écrit en STREAMING dans le fichier binaire ``fh`` (gzip niveau
+    6 si ``gz``) : le fichier complet ne vit jamais en mémoire. Valeurs via
+    ``_cell`` (aplatissement listes/dicts + neutralisation injection de formule)."""
+    header, rows = _results_table(project_fields(project), articles, preds, annos, preset)
+    gzfh = gzip.GzipFile(fileobj=fh, mode="wb", compresslevel=6) if gz else None
+    tw = io.TextIOWrapper(gzfh or fh, encoding="utf-8-sig", newline="")
+    w = csv.writer(tw, delimiter=";", quoting=csv.QUOTE_MINIMAL)
+    w.writerow(header)
+    for r in rows:
+        w.writerow([_cell(v) for v in r])
+    # vide le texte, ferme le flux binaire (gzip : trailer CRC) ; fh par l'appelant
+    tw.close()
 
 
 async def _load(db: AsyncSession, project, where=None, search=None, user=None):
@@ -694,7 +745,8 @@ async def _latest_export(
     if search is not None:
         cond.append(in_search(ExportJob.search_id, search))
     if kind is not None:
-        cond.append(ExportJob.kind == kind)
+        kinds = (kind,) if isinstance(kind, str) else tuple(kind)
+        cond.append(ExportJob.kind.in_(kinds))
     return (
         (
             await db.execute(
@@ -774,7 +826,8 @@ async def download_crate(
     )
 
 
-# --- Excel export, asynchronous (spec 2026-12-17-export-xlsx-async §3) -------------
+# --- Tabular export (xlsx | csv | csv.gz), asynchronous
+# (spec 2026-12-17-export-xlsx-async §3 + 2026-12-17-export-tabulaire §1) ---------
 # Same pattern as the RO-Crate above: POST 202 + worker task + e-mail at the end,
 # status and download of the last job. The sync route GET /{project_id}/export.xlsx
 # is kept as-is (R9) — a 62 k-article lot no longer builds inside the API process.
@@ -786,10 +839,18 @@ async def download_crate(
     dependencies=[Depends(rate_limit_user("export_xlsx", 10))],
 )
 async def start_xlsx_export(
-    project_id: uuid.UUID, db: DbDep, user: UserDep, search: uuid.UUID | None = None
+    project_id: uuid.UUID,
+    db: DbDep,
+    user: UserDep,
+    search: uuid.UUID | None = None,
+    format: Annotated[str, Query(pattern=EXPORT_FORMATS)] = "xlsx",
+    preset: Annotated[str, Query(pattern=EXPORT_PRESETS)] = "full",
+    include_unpredicted: bool = True,
 ) -> dict:
-    """Launches the Excel export in the background (e-mail at the end); only one
-    export at a time per project — the check has no kind filter (R3)."""
+    """Launches the tabular export (xlsx | csv | csv.gz) in the background (e-mail
+    at the end); only one export at a time per project — the check has no kind
+    filter (R3). Sans paramètre : le comportement exact du xlsx async existant
+    (spec 2026-12-17-export-tabulaire R1)."""
     from app.tasks.export import xlsx_export_task
 
     project = await _require_project_member(db, project_id, user)
@@ -806,9 +867,13 @@ async def start_xlsx_export(
             project_id=project.id,
             user_id=user.id,
             search_id=scope.id,
-            kind="xlsx",
+            kind=format,
             status="PENDING",
         )
+        if preset != "full" or not include_unpredicted:
+            # options du worker : pas de colonne dédiée (aucune migration — R2),
+            # elles voyagent dans result_json jusqu'à consommation par la tâche.
+            job.result_json = {"preset": preset, "include_unpredicted": include_unpredicted}
         db.add(job)
         await db.commit()
         await db.refresh(job)
@@ -821,9 +886,12 @@ async def start_xlsx_export(
 async def get_xlsx_export(
     project_id: uuid.UUID, db: DbDep, user: UserDep, search: uuid.UUID | None = None
 ) -> dict | None:
-    """Last Excel export of the search (status, progress, downloadable?)."""
+    """Last tabular export of the search (xlsx | csv | csv.gz — status, progress,
+    downloadable?)."""
     project = await _require_project_member(db, project_id, user)
-    job = await _latest_export(db, project_id, await get_search(db, project, search), kind="xlsx")
+    job = await _latest_export(
+        db, project_id, await get_search(db, project, search), kind=_TABULAR_KINDS
+    )
     return _export_payload(job) if job else None
 
 
@@ -836,7 +904,7 @@ async def download_xlsx(
     if (
         job is None
         or job.project_id != project.id
-        or job.kind != "xlsx"
+        or job.kind not in _TABULAR_KINDS
         or job.status != "COMPLETED"
         or not job.filename
     ):  # same 404 for every mismatch (incl. a wrong-kind id): no type oracle
@@ -844,4 +912,5 @@ async def download_xlsx(
     path = Path(export_dir()) / job.filename
     if not path.is_file():  # purged (over 7 days): rerun needed
         raise HTTPException(status_code=410, detail="export expired")
-    return FileResponse(path, media_type=_XLSX, filename=f"{_slug(project)}-export.xlsx")
+    media_type, ext = _DL_META[job.kind]
+    return FileResponse(path, media_type=media_type, filename=f"{_slug(project)}-export{ext}")

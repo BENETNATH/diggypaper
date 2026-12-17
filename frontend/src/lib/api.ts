@@ -1669,9 +1669,32 @@ export const getCrateExport = (projectId: string, searchId?: string): Promise<Cr
 export const crateDownloadUrl = (projectId: string, jobId: string): string =>
   `${API_BASE}/projects/${projectId}/export/crate/${jobId}/download`;
 
-/** Excel (.xlsx): same background pattern as the RO-Crate (spec 2026-12-17). */
-export const startXlsxExport = (projectId: string, searchId?: string): Promise<CrateExport> =>
-  request(`/projects/${projectId}/export/xlsx${qs({ search: searchId })}`, { method: "POST" });
+/** Options de l'export tabulaire (spec 2026-12-17-export-tabulaire §1) : seules
+ *  les valeurs NON défaut sont transmises — un clic sans changement garde le
+ *  contrat actuel à l'identique. */
+export interface XlsxExportOpts {
+  format?: "xlsx" | "csv" | "csv.gz";
+  preset?: "full" | "lite";
+  include_unpredicted?: boolean;
+}
+
+/** Excel / CSV / CSV.gz (.xlsx) : same background pattern as the RO-Crate
+ *  (spec 2026-12-17). `opts` transmis tels quels — pas via `qs`, qui omettrait
+ *  `include_unpredicted=false`. */
+export const startXlsxExport = (
+  projectId: string,
+  searchId?: string,
+  opts?: XlsxExportOpts
+): Promise<CrateExport> => {
+  const q = new URLSearchParams();
+  if (searchId) q.set("search", searchId);
+  if (opts?.format) q.set("format", opts.format);
+  if (opts?.preset) q.set("preset", opts.preset);
+  if (opts?.include_unpredicted !== undefined)
+    q.set("include_unpredicted", String(opts.include_unpredicted));
+  const suffix = q.toString() ? `?${q.toString()}` : "";
+  return request(`/projects/${projectId}/export/xlsx${suffix}`, { method: "POST" });
+};
 export const getXlsxExport = (projectId: string, searchId?: string): Promise<CrateExport | null> =>
   request(`/projects/${projectId}/export/xlsx${qs({ search: searchId })}`);
 export const xlsxDownloadUrl = (projectId: string, jobId: string): string =>

@@ -96,4 +96,38 @@ describe("ExportMenu — async xlsx export", () => {
     expect(screen.queryByRole("menuitem", { name: /exportXlsx\b(?!Async)/ })).not.toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /exportXlsxAsync/ })).toBeInTheDocument();
   });
+
+  // --- options tabulaires (spec 2026-12-17-export-tabulaire §2 R10) ----------------
+
+  it("defaults: controls present and no extra param sent (exact current contract)", async () => {
+    await openMenu();
+    expect(screen.getByLabelText("exportFormat")).toHaveValue("xlsx");
+    expect(screen.getByLabelText("exportPreset")).toHaveValue("full");
+    expect(screen.getByLabelText("exportOnlyPredicted")).not.toBeChecked();
+    fireEvent.click(screen.getByRole("menuitem", { name: /exportXlsxAsync/ }));
+    await waitFor(() => expect(startX).toHaveBeenCalledWith("p1", "s1"));
+  });
+
+  it("changed options are passed as-is (format + preset + predicted only)", async () => {
+    await openMenu();
+    fireEvent.change(screen.getByLabelText("exportFormat"), { target: { value: "csv.gz" } });
+    fireEvent.change(screen.getByLabelText("exportPreset"), { target: { value: "lite" } });
+    fireEvent.click(screen.getByLabelText("exportOnlyPredicted"));
+    // format ≠ xlsx → l'action prend le libellé CSV (UI cohérente)
+    fireEvent.click(screen.getByRole("menuitem", { name: /exportCsvAsync/ }));
+    await waitFor(() =>
+      expect(startX).toHaveBeenCalledWith("p1", "s1", {
+        format: "csv.gz",
+        preset: "lite",
+        include_unpredicted: false,
+      })
+    );
+  });
+
+  it("only the changed options are sent (preset alone)", async () => {
+    await openMenu();
+    fireEvent.change(screen.getByLabelText("exportPreset"), { target: { value: "lite" } });
+    fireEvent.click(screen.getByRole("menuitem", { name: /exportXlsxAsync/ }));
+    await waitFor(() => expect(startX).toHaveBeenCalledWith("p1", "s1", { preset: "lite" }));
+  });
 });

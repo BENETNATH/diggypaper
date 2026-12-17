@@ -1,5 +1,5 @@
-"""Background exports (RO-Crate zip, Excel xlsx): the file is written to
-EXPORT_DIR, e-mail at the end.
+"""Background exports (RO-Crate zip, tabular xlsx | csv | csv.gz): the file is
+written to EXPORT_DIR, e-mail at the end.
 
 Same schema as inference: sync Celery wrapper → thread + ``asyncio.run``. Files
 older than 7 days are purged at each new export and by the periodic maintenance.
@@ -18,9 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.celery_app import celery_app
 from app.core.config import get_settings
-from app.db.models import ExportJob, Project, User
+from app.db.models import Article, ArticlePrediction, ExportJob, Project, User
 from app.i18n import t
-from app.searches import ScopedProject, get_search
+from app.searches import ScopedProject, get_search, in_search, lot_condition
 from app.tasks import inference as _inf
 
 logger = logging.getLogger(__name__)
@@ -96,9 +96,10 @@ async def _notify(
 ):
     """Email to the requester, in their language (best-effort: never blocking).
 
-    ``prefix``: i18n key family — ``export_`` (RO-Crate: {articles}/{pdf}) or
-    ``xlsx_export_`` (Excel: {articles}/{predictions}); the templates pick the
-    stats they use, the extras are ignored by ``str.format``."""
+    ``prefix``: i18n key family — ``export_`` (RO-Crate: {articles}/{pdf}),
+    ``xlsx_export_`` (Excel) or ``csv_export_`` (CSV/gz: {articles}/{predictions});
+    the templates pick the stats they use, the extras are ignored by
+    ``str.format``."""
     try:
         user = await session.get(User, job.user_id) if job.user_id else None
         mailer = await _inf._make_mailer(session)
@@ -206,10 +207,11 @@ async def _run_xlsx_export(
     session_factory: async_sessionmaker[AsyncSession] | None = None,
     directory: str | None = None,
 ) -> dict:
-    """Same skeleton as ``_run_export``: the workbook is built in the worker (8 Go,
-    R10) from the shared loader, written ``.part`` → ``{job.id}.xlsx``, e-mail at
-    the end (spec 2026-12-17-export-xlsx-async §4)."""
-    from app.api.v1.export import build_workbook, export_dir
+    """Same skeleton as ``_run_export``: the file is built in the worker (8 Go,
+    R10) from the shared loader, written ``.part`` → ``{job.id}{ext}`` (ext per
+    kind: .xlsx / .csv / .csv.gz — spec 2026-12-17-export-tabulaire R2), e-mail
+    at the end in the format's i18n family (xlsx_export_ / csv_export_)."""
+    from app.api.v1.export import build_csv, build_workbook, export_dir
     from app.exports import load_export_data
 
     session_factory = session_factory or _session_factory_override
@@ -235,31 +237,72 @@ async def _run_xlsx_export(
                     "xlsx export %s: requester no longer exists — blind reviews are masked",
                     job.id,
                 )
+            kind = job.kind
+            # options stockées par le POST dans result_json (preset /
+            # include_unpredicted — aucune colonne dédiée, spec tabulaire R2) :
+            # lues puis écrasées par la progression RUNNING.
+            opts = job.result_json or {}
+            preset = opts.get("preset", "full")
+            include_unpredicted = opts.get("include_unpredicted", True)
             job.status, job.result_json = "RUNNING", {"done": 0, "total": 0}
             await session.commit()
-            filename = f"{job.id}.xlsx"
+            ext = {"xlsx": ".xlsx", "csv": ".csv", "csv.gz": ".csv.gz"}[kind]
+            filename = f"{job.id}{ext}"
+            prefix = "xlsx_export_" if kind == "xlsx" else "csv_export_"
             try:
                 out_dir.mkdir(parents=True, exist_ok=True)
                 await _purge(session, out_dir)
                 start = time.monotonic()
-                data = await load_export_data(session, project, search=scope, user=user)
-                # build_workbook has no progress callback: the lot size lands once,
-                # after the load (R8).
+                where = None
+                if not include_unpredicted:
+                    # R8 : uniquement les articles ayant ≥1 prédiction pour le
+                    # search visé (les 3 formats) — sous-requête serveur (jamais
+                    # de liste d'ids matérialisée, même raison que le filtre lot
+                    # du loader).
+                    where = [
+                        lot_condition(scope),
+                        Article.id.in_(
+                            select(ArticlePrediction.article_id).where(
+                                in_search(ArticlePrediction.search_id, scope)
+                            )
+                        ),
+                    ]
+                data = await load_export_data(
+                    session, project, search=scope, user=user, where=where
+                )
+                # build_workbook/build_csv have no progress callback: the lot size
+                # lands once, after the load (R8).
                 job.result_json = {"done": 0, "total": len(data.articles)}
                 await session.commit()
                 tmp = out_dir / f"{filename}.part"
-                blob = await asyncio.to_thread(
-                    build_workbook,
-                    project,
-                    data.articles,
-                    data.preds,
-                    data.annos,
-                    data.import_jobs,
-                    data.inf_job,
-                    user.email if user else "",
-                    data.blind,
-                )
-                tmp.write_bytes(blob)
+                if kind == "xlsx":
+                    blob = await asyncio.to_thread(
+                        build_workbook,
+                        project,
+                        data.articles,
+                        data.preds,
+                        data.annos,
+                        data.import_jobs,
+                        data.inf_job,
+                        user.email if user else "",
+                        data.blind,
+                        preset,
+                    )
+                    tmp.write_bytes(blob)
+                else:
+                    with tmp.open("wb") as fh:
+                        # csv/csv.gz : écriture streaming (gzip niveau 6) — le
+                        # fichier complet ne vit jamais en mémoire (R4).
+                        await asyncio.to_thread(
+                            build_csv,
+                            project,
+                            data.articles,
+                            data.preds,
+                            data.annos,
+                            fh,
+                            preset,
+                            kind == "csv.gz",
+                        )
                 tmp.replace(out_dir / filename)
                 job.status, job.filename = "COMPLETED", filename
                 job.result_json = {
@@ -284,10 +327,10 @@ async def _run_xlsx_export(
                 # l'e-mail (sans quoi project.title lève un MissingGreenlet avalé
                 # par le best-effort et l'e-mail d'échec ne part jamais)
                 project = ScopedProject(await session.get(Project, job.project_id), scope)
-                await _notify(session, job, project, False, {}, prefix="xlsx_export_")
+                await _notify(session, job, project, False, {}, prefix=prefix)
                 raise
             assert job.result_json is not None  # assigné avant commit
-            await _notify(session, job, project, True, job.result_json, prefix="xlsx_export_")
+            await _notify(session, job, project, True, job.result_json, prefix=prefix)
             return job.result_json
     finally:
         if engine is not None:

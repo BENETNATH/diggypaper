@@ -15,6 +15,7 @@ import {
   startCrateExport,
   startXlsxExport,
   xlsxDownloadUrl,
+  XlsxExportOpts,
 } from "@/lib/api";
 import { Menu, MenuItem, MenuNote, MenuSeparator } from "@/components/ui/Menu";
 import { useAuth } from "@/lib/auth";
@@ -23,8 +24,9 @@ import { useSearchId } from "@/lib/useSearch";
 
 /**
  * Exports of the current search: references (RIS / BibTeX, following the list's filters) and, as
- * background tasks (tracked here + e-mail at the end), the Excel workbook and the full RO-Crate
- * corpus — the sync xlsx route stays for API consumers, the menu no longer uses it (R9).
+ * background tasks (tracked here + e-mail at the end), the tabular export (Excel / CSV / CSV.gz,
+ * format + preset options) and the full RO-Crate corpus — the sync xlsx route stays for API
+ * consumers, the menu no longer uses it (R9).
  */
 export function ExportMenu({
   projectId,
@@ -50,6 +52,11 @@ export function ExportMenu({
   const [job, setJob] = useState<CrateExport | null>(null);
   const [xlsxJob, setXlsxJob] = useState<CrateExport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Options tabulaires (spec 2026-12-17-export-tabulaire R10) : les défauts sont
+  // le comportement actuel — rien de plus n'est envoyé tant que l'user ne change rien.
+  const [format, setFormat] = useState<NonNullable<XlsxExportOpts["format"]>>("xlsx");
+  const [preset, setPreset] = useState<NonNullable<XlsxExportOpts["preset"]>>("full");
+  const [onlyPredicted, setOnlyPredicted] = useState(false);
   const filtered = Boolean(status) || fulltext != null || Boolean(text?.trim()) || Object.values(answers ?? {}).some((v) => v !== "");
 
   // On visit: fetch the current export states.
@@ -104,7 +111,14 @@ export function ExportMenu({
   async function startXlsx() {
     setError(null);
     try {
-      setXlsxJob(await startXlsxExport(projectId, searchId));
+      // Seules les options changées sont envoyées : un clic sans changement =
+      // l'appel exact d'aujourd'hui (contrat actuel, R10).
+      const opts: XlsxExportOpts = {};
+      if (format !== "xlsx") opts.format = format;
+      if (preset !== "full") opts.preset = preset;
+      if (onlyPredicted) opts.include_unpredicted = false;
+      if (Object.keys(opts).length) setXlsxJob(await startXlsxExport(projectId, searchId, opts));
+      else setXlsxJob(await startXlsxExport(projectId, searchId));
     } catch (e) {
       setError(apiError(e));
     }
@@ -141,8 +155,43 @@ export function ExportMenu({
       {filtered && <MenuNote>{t("exportRefsFiltered")}</MenuNote>}
       <MenuSeparator />
       <MenuItem onClick={() => void startXlsx()} disabled={xlsxBusy}>
-        <span aria-hidden>⬇</span> {t("exportXlsxAsync")}
+        <span aria-hidden>⬇</span> {format === "xlsx" ? t("exportXlsxAsync") : t("exportCsvAsync")}
       </MenuItem>
+      <div className="space-y-1 px-3 py-1.5 text-xs text-muted">
+        <label className="flex items-center justify-between gap-2">
+          <span>{t("exportFormat")}</span>
+          <select
+            aria-label={t("exportFormat")}
+            value={format}
+            onChange={(e) => setFormat(e.target.value as NonNullable<XlsxExportOpts["format"]>)}
+            className="rounded border border-border bg-surface px-1 py-0.5 text-xs text-foreground"
+          >
+            <option value="xlsx">{t("exportFormatXlsx")}</option>
+            <option value="csv">{t("exportFormatCsv")}</option>
+            <option value="csv.gz">{t("exportFormatCsvGz")}</option>
+          </select>
+        </label>
+        <label className="flex items-center justify-between gap-2">
+          <span>{t("exportPreset")}</span>
+          <select
+            aria-label={t("exportPreset")}
+            value={preset}
+            onChange={(e) => setPreset(e.target.value as NonNullable<XlsxExportOpts["preset"]>)}
+            className="rounded border border-border bg-surface px-1 py-0.5 text-xs text-foreground"
+          >
+            <option value="full">{t("exportPresetFull")}</option>
+            <option value="lite">{t("exportPresetLite")}</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={onlyPredicted}
+            onChange={(e) => setOnlyPredicted(e.target.checked)}
+          />
+          <span>{t("exportOnlyPredicted")}</span>
+        </label>
+      </div>
       {xlsxBusy && (
         <MenuNote>
           <span role="status">

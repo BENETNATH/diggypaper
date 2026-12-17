@@ -24,6 +24,14 @@ celery_app.conf.update(
     task_acks_late=True,
     worker_prefetch_multiplier=1,
     task_always_eager=CELERY_EAGER,
+    # Recyclage du processus du pool après chaque tâche (spec
+    # 2026-12-17-export-tabulaire R11) : un export de 62 k articles laisse ~4,5 Go
+    # de heap dans l'enfant. billiard vérifie la limite ENTRE tâches — la condition
+    # de boucle (billiard/pool.py:351) est évaluée avant le prochain wait_for_job()
+    # (ligne 352) et la sortie est un EX_RECYCLE propre (pool.py:437, remplacement
+    # du processus pool.py:1394) : une inférence de plusieurs semaines n'est jamais
+    # tuée en plein vol. Coût accepté : ré-import du app par tâche (secondes).
+    worker_max_tasks_per_child=1,
     # acks_late + Redis visibility_timeout (default 1 h): a longer CPU analysis would be
     # redelivered and run twice. 24 h covers the largest corpora.
     broker_transport_options={"visibility_timeout": 24 * 3600},
