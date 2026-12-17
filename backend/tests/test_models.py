@@ -1533,3 +1533,56 @@ def test_migration_0047_pause_jobs_status(monkeypatch):
         assert all("'PAUSED'" not in c[3] for c in down_checks)
         down_drops = [c for c in down if c[0] == "drop_constraint"]
         assert {c[1] for c in down_drops} == CONSTRAINTS
+
+
+def test_migration_0048_predictionstatus_error(monkeypatch):
+    """0048 (after 0047) : CHECK ``predictionstatus`` recréée avec la 4e valeur
+    ``ERROR`` du modèle (spec 2026-12-17-fix-export-32k-et-statut-erreur §1) — sans
+    elle, écrire une prédiction ERROR (article au JSON invalide) lève une
+    CheckViolationError qui tue la tâche Celery (job zombie RUNNING).
+    Fake-op : forme des appels seulement, aucune base n'est ouverte ; la CHECK
+    Postgres n'est pas exercée en SQLite (tests créés depuis les métadonnées)."""
+    import importlib.util
+    from pathlib import Path
+
+    versions = Path(__file__).resolve().parents[1] / "alembic" / "versions"
+    found = sorted(versions.glob("0048_*.py"))
+    assert len(found) == 1, "migration 0048 attendue"
+    spec = importlib.util.spec_from_file_location("migration_0048", found[0])
+    assert spec is not None  # fichier trouvé plus haut
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.revision == "0048" and mod.down_revision == "0047"
+
+    calls = []
+
+    class Op:
+        def drop_constraint(self, constraint_name, table_name, type_=None):
+            calls.append(("drop_constraint", constraint_name, table_name, type_))
+
+        def create_check_constraint(self, constraint_name, table_name, condition, **kw):
+            calls.append(("create_check", constraint_name, table_name, condition))
+
+    monkeypatch.setattr(mod, "op", Op())
+    mod.upgrade()
+    assert calls == [
+        ("drop_constraint", "predictionstatus", "article_predictions", "check"),
+        (
+            "create_check",
+            "predictionstatus",
+            "article_predictions",
+            "status IN ('AUTO_ACCEPTED', 'AUTO_REJECTED', 'NEEDS_HUMAN_REVIEW', 'ERROR')",
+        ),
+    ]
+    calls.clear()
+    mod.downgrade()
+    assert calls == [
+        ("drop_constraint", "predictionstatus", "article_predictions", "check"),
+        (
+            "create_check",
+            "predictionstatus",
+            "article_predictions",
+            "status IN ('AUTO_ACCEPTED', 'AUTO_REJECTED', 'NEEDS_HUMAN_REVIEW')",
+        ),
+    ]

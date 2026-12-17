@@ -12,6 +12,7 @@ from app.core.security import decode_invite_token
 from app.db.models import (
     Article,
     ArticlePrediction,
+    HumanAnnotation,
     PredictionStatus,
     Project,
     ProjectMember,
@@ -158,6 +159,64 @@ async def test_export_xlsx_contains_results(client, session, lead_project):
     assert (await session.execute(select(Article))).scalars().first() is not None
     assert first[head.index("DOI link")] == "https://doi.org/10/x"
     assert first[head.index("Full text / PDF link")] == "https://repo.org/a.pdf"
+
+
+async def test_export_xlsx_lot_filter_not_materialized(
+    client, session, lead_project, researcher_user
+):
+    """Le filtre lot des prédictions/annotations est une sous-requête serveur, pas une
+    liste ``IN`` matérialisée (spec 2026-12-17 §2) : le nombre de paramètres bind doit
+    rester constant quel que soit la taille du lot — asyncpg plafonne à 32 767 et un
+    lot de 62 085 articles faisait planter l'export en 500. Non-régression R1 : les
+    mêmes lignes sortent (prédiction + annotation toujours exportées)."""
+    from sqlalchemy import event
+
+    await ensure_default_search(session, lead_project)
+    arts = [Article(project_id=lead_project.id, pmid=f"100{i}", title=f"A{i}") for i in range(40)]
+    session.add_all(arts)
+    await session.commit()
+    session.add(
+        ArticlePrediction(
+            article_id=arts[0].id,
+            model_used="coder",
+            decision_json={"use_ai_behavior": True},
+            status=PredictionStatus.NEEDS_HUMAN_REVIEW,
+        )
+    )
+    session.add(
+        HumanAnnotation(
+            article_id=arts[1].id,
+            user_id=researcher_user.id,
+            decision_json={"use_ai_behavior": False},
+        )
+    )
+    await session.commit()
+
+    queries = []
+
+    @event.listens_for(session.bind.sync_engine, "before_cursor_execute")
+    def _rec(conn, cursor, statement, parameters, context, executemany):
+        queries.append((statement, parameters))
+
+    resp = await client.get(f"/api/v1/projects/{lead_project.id}/export.xlsx")
+    assert resp.status_code == 200
+
+    for table in ("article_predictions", "human_annotations"):
+        hits = [
+            (s, p) for s, p in queries if table in s and s.lstrip().upper().startswith("SELECT")
+        ]
+        assert hits, f"aucune requête SELECT sur {table}"
+        for s, p in hits:
+            assert "IN (SELECT" in s, f"{table} : filtre lot matérialisé (IN), pas une sous-requête"
+            assert len(p) < 25, f"{table} : {len(p)} paramètres bind — lot de 40 matérialisé"
+
+    # R1 : les mêmes lignes qu'aujourd'hui (prédiction, annotation, article vierge).
+    rows = list(load_workbook(io.BytesIO(resp.content))["Results"].values)
+    head = rows[0]
+    by_pmid = {r[head.index("PMID")]: r for r in rows[1:]}
+    assert by_pmid["1000"][head.index("AI status")] == "NEEDS_HUMAN_REVIEW"
+    assert by_pmid["1001"][head.index("Final status")] == "ANNOTATED"
+    assert by_pmid["1002"][head.index("Final status")] == "NOT TRIAGED"
 
 
 async def test_list_articles_filters_by_answers(client, session, lead_project):

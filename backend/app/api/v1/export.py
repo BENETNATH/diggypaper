@@ -262,6 +262,10 @@ async def _load(db: AsyncSession, project, where=None, search=None, user=None):
         .all()
     )
     ids = [a.id for a in articles]
+    # Pas d'`article_id IN (ids)` matérialisé : un lot de 62 085 articles dépasse les
+    # 32 767 paramètres bind d'asyncpg (même classe que le fix resume, tasks/inference.py)
+    # — le filtre lot part en sous-requête serveur, nombre de paramètres constant.
+    lot = select(Article.id).where(*(where or [lot_condition(search)]))
     preds: dict = {}
     annos: dict = {}
     if ids:
@@ -269,7 +273,7 @@ async def _load(db: AsyncSession, project, where=None, search=None, user=None):
             await db.execute(
                 select(ArticlePrediction)
                 .where(
-                    ArticlePrediction.article_id.in_(ids),
+                    ArticlePrediction.article_id.in_(lot),
                     in_search(ArticlePrediction.search_id, search),
                 )
                 .order_by(ArticlePrediction.created_at.nulls_first(), ArticlePrediction.id)
@@ -288,7 +292,7 @@ async def _load(db: AsyncSession, project, where=None, search=None, user=None):
             await db.execute(
                 select(HumanAnnotation)
                 .where(
-                    HumanAnnotation.article_id.in_(ids),
+                    HumanAnnotation.article_id.in_(lot),
                     in_search(HumanAnnotation.search_id, search),
                     *blind_annos,
                 )
