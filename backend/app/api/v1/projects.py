@@ -526,13 +526,7 @@ async def update_project(
 
 @router.delete("/{project_id}", status_code=204)
 async def delete_project(project_id: uuid.UUID, db: DbDep, user: UserDep) -> None:
-    """Deletes a project (creator/LEAD/ADMIN) + cascade (articles, jobs, etc.).
-
-    The delete is done in direct SQL (``DELETE FROM projects``): the
-    ``project_id`` FKs of the linked tables are ``ON DELETE CASCADE`` (models), so
-    the database cleans up articles/jobs/members/etc. without the ORM loading each
-    relation (faster than a ``session.delete`` on a big project).
-    """
+    """Deletes a project (creator/LEAD/ADMIN) + cascade (articles, jobs, etc.)."""
     project = await _require_project_member(db, project_id, user)
     # Only the creator, a LEAD, or a global ADMIN can delete.
     if user.role != UserRole.ADMIN and project.created_by != user.id:
@@ -557,6 +551,10 @@ async def delete_project(project_id: uuid.UUID, db: DbDep, user: UserDep) -> Non
     if active_inference is not None:
         raise HTTPException(status_code=409, detail="an analysis is still running on this project")
     await _require_no_active_job(db, project_id)
+    # Direct SQL delete (DELETE FROM projects): the linked tables' project_id FKs
+    # are ON DELETE CASCADE (models), so the database cleans up
+    # articles/jobs/members/etc. without the ORM loading each relation (faster
+    # than a session.delete on a big project).
     await delete_projects(db, [project_id])
     await db.commit()
 
