@@ -1,7 +1,8 @@
 """Watchdog : auto-resume borné des jobs FAILED (spec 2026-12-18 §2) — 100% offline.
 
 Propriétés vérifiées (spec §3) : classes d'erreurs transitoires vs exclues,
-gardes (grâce, job actif, projet gelé, search legacy, template supprimé),
+gardes (grâce, fraîcheur ≤ 48 h + âge connu, job actif, projet gelé, search
+legacy, template supprimé),
 plafond (n==4 → e-mail UNE fois + marqueur JSONB, n==5 → silencieux, chaîne
 rechargée par un COMPLETED), contrat resume du trigger (champs copiés,
 ``inference_task.delay`` après commit), verrou anti-chevauchement des ticks,
@@ -301,10 +302,12 @@ async def test_watchdog_skips_within_grace(engine, session, fake_redis, monkeypa
     assert delayed == []
 
 
-async def test_watchdog_no_grace_when_completed_at_null(engine, session, fake_redis, monkeypatch):
-    """``completed_at`` NULL (legacy) = pas de grâce → resume."""
+async def test_watchdog_resumes_just_after_grace(engine, session, fake_redis, monkeypatch):
+    """``completed_at`` = now - 6 min : grâce (5 min) passée → resume. (Adapté de
+    « no_grace_when_completed_at_null » : depuis la fenêtre de fraîcheur, NULL =
+    âge inconnu → skip, cf. ``test_watchdog_skips_unknown_age_job``.)"""
     ctx = await _context(session)
-    await _seed_failed_chain(session, ctx, completed_ago=None)
+    await _seed_failed_chain(session, ctx, completed_ago=timedelta(minutes=6))
     delayed = _record_delay(monkeypatch)
     out = await tinf._run_watchdog(session_factory=_factory(engine), redis=fake_redis)
     assert out["resumed"] == 1 and len(delayed) == 1
@@ -361,6 +364,65 @@ async def test_watchdog_no_resume_template_deleted(engine, session, fake_redis, 
     assert out["resumed"] == 0
     assert len(await _jobs(engine)) == 1
     assert delayed == []
+
+
+# --- fenêtre de fraîcheur (âge max d'un candidat) — spec 2026-12-18-lock-heartbeat §2 ---
+
+
+async def test_watchdog_skips_stale_failed_job(engine, session, fake_redis, monkeypatch, caplog):
+    """FAILED transitoire vieux de 49 h (analyse abandonnée — cas SABV du 1er
+    décembre) : skip « stale », jamais resume, aucun job recréé."""
+    ctx = await _context(session)
+    await _seed_failed_chain(session, ctx, completed_ago=timedelta(hours=49))
+    delayed = _record_delay(monkeypatch)
+    with caplog.at_level("INFO", logger="app.tasks.inference"):
+        out = await tinf._run_watchdog(session_factory=_factory(engine), redis=fake_redis)
+    assert out["resumed"] == 0 and out["skipped"] == 1
+    assert len(await _jobs(engine)) == 1  # aucun job recréé
+    assert delayed == []
+    assert any("stale" in r.getMessage() for r in caplog.records)
+
+
+async def test_watchdog_skips_unknown_age_job(engine, session, fake_redis, monkeypatch, caplog):
+    """``completed_at`` NULL (legacy) : âge inconnu → pas vérifiable frais → skip
+    (CHANGEMENT : NULL était éligible avant la fenêtre de fraîcheur)."""
+    ctx = await _context(session)
+    await _seed_failed_chain(session, ctx, completed_ago=None)
+    delayed = _record_delay(monkeypatch)
+    with caplog.at_level("INFO", logger="app.tasks.inference"):
+        out = await tinf._run_watchdog(session_factory=_factory(engine), redis=fake_redis)
+    assert out["resumed"] == 0 and out["skipped"] == 1
+    assert len(await _jobs(engine)) == 1
+    assert delayed == []
+    assert any("age unknown" in r.getMessage() for r in caplog.records)
+
+
+async def test_watchdog_resumes_fresh_failed_job(engine, session, fake_redis, monkeypatch):
+    """Cas nominal avec âge explicite : échec il y a 10 min (grâce passée, < 48 h)
+    → resume."""
+    ctx = await _context(session)
+    await _seed_failed_chain(session, ctx, completed_ago=timedelta(minutes=10))
+    delayed = _record_delay(monkeypatch)
+    out = await tinf._run_watchdog(session_factory=_factory(engine), redis=fake_redis)
+    assert out["resumed"] == 1 and len(delayed) == 1
+    assert len(await _jobs(engine)) == 2
+
+
+@pytest.mark.parametrize(
+    "ago,resumed",
+    [
+        (timedelta(hours=48) - timedelta(minutes=1), 1),  # ≤ 48 h → éligible
+        (timedelta(hours=48) + timedelta(minutes=1), 0),  # > 48 h → stale
+    ],
+)
+async def test_watchdog_stale_boundary_48h(engine, session, fake_redis, monkeypatch, ago, resumed):
+    """Frontière 48 h : 48 h - 1 min resume, 48 h + 1 min skip."""
+    ctx = await _context(session)
+    await _seed_failed_chain(session, ctx, completed_ago=ago)
+    delayed = _record_delay(monkeypatch)
+    out = await tinf._run_watchdog(session_factory=_factory(engine), redis=fake_redis)
+    assert out["resumed"] == resumed
+    assert len(delayed) == resumed
 
 
 # --- plafond : e-mail UNE fois, puis silence -------------------------------------

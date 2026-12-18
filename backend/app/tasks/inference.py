@@ -22,6 +22,7 @@ never blocking).
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import threading
@@ -94,11 +95,15 @@ _AUTO_ACCEPT_THRESHOLD = 0.85
 _AUTO_REJECT_THRESHOLD = 0.15
 
 #: Per-model lock (local backends): requeue 30 s; wait horizon = 24 h (aligned with
-#: the Celery ``visibility_timeout``, a CPU job lasts hours); TTL = timeout +
-#: anti-leak margin, renewed before each model call (worker crash → the lock expires).
+#: the Celery ``visibility_timeout``, a CPU job lasts hours). Lock TTL short and
+#: fixed: renewed periodically (every 30 s, independently of the model calls) and
+#: before each model call — worker crash → the lock expires in ≤ TTL (90 s = 3 ×
+#: the renewal interval: two consecutive misses tolerated, a single one not).
 _MODEL_BUSY_RETRY_SECONDS = 30
 _MODEL_BUSY_MAX_RETRIES = 24 * 3600 // _MODEL_BUSY_RETRY_SECONDS
 _MODEL_BUSY_TTL_GRACE_SECONDS = 300
+_MODEL_LOCK_TTL_SECONDS = 90
+_MODEL_LOCK_RENEW_SECONDS = 30
 
 
 class ModelBusy(Exception):
@@ -202,7 +207,8 @@ async def _run_inference(
     - Per-model lock (local backends: main + prefilter, sorted keys, all-or-nothing):
       if a model is busy → ``ModelBusy`` (job PENDING, phase ``waiting_model``),
       requeue to the wrapper. The locks are renewed before each model call
-      (``heartbeat``).
+      (``heartbeat``) and periodically every 30 s (``_periodic_renew``): a worker
+      killed mid-call leaves the lock alive for at most ``_MODEL_LOCK_TTL_SECONDS``.
     - Any other exception before the end of the job (Redis acquisition included)
       → FAILED.
     - Sequential per article (CPU-friendly, spec).
@@ -287,7 +293,7 @@ async def _run_inference(
                             os.environ.get("REDIS_URL", "redis://localhost:6379/0")
                         )
                         own_redis = True
-                    ttl = await _lock_ttl(session)
+                    ttl = _MODEL_LOCK_TTL_SECONDS
                 # fixed order: no livelock between jobs with inverted main/prefilter roles
                 assert redis_client is not None  # créé ci-dessus si keys non vide
                 for key in sorted(keys):
@@ -316,7 +322,17 @@ async def _run_inference(
 
                 if inference is None:
                     inference = await make_inference_service(session, http=client)
-                stats = await _do_inference(session, job, inference, heartbeat)
+                renew_task = asyncio.create_task(
+                    _periodic_renew(heartbeat, _MODEL_LOCK_RENEW_SECONDS)
+                )
+                try:
+                    stats = await _do_inference(session, job, inference, heartbeat)
+                finally:
+                    # finally interne : annuler le renouvellement AVANT le finally
+                    # externe qui libère les verrous (et avant les except → FAILED)
+                    renew_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await renew_task
             except ModelBusy:
                 raise
             except Exception as exc:
@@ -381,6 +397,24 @@ async def _run_inference(
                 pass
         if engine is not None:
             await engine.dispose()
+
+
+async def _periodic_renew(heartbeat, interval: float) -> None:
+    """Appelle ``heartbeat`` toutes les ``interval`` secondes, indépendamment
+    des appels modèle (crash worker → les verrous expirent en ≤ TTL, au lieu du
+    TTL complet laissé vivant par le worker tué).
+
+    Les erreurs de heartbeat sont best-effort : warning + tick suivant. Le job
+    continue même sans verrou : la sérialisation par clé d'API est un
+    garde-fou de rate-limit, pas une contrainte de correction (les 429 sont déjà
+    gérés par le retry).
+    """
+    while True:
+        await asyncio.sleep(interval)  # pas de renew immédiat : l'acquisition vient de le faire
+        try:
+            await heartbeat()
+        except Exception:  # noqa: BLE001 - best-effort : le job continue sans verrou
+            logger.warning("inference: periodic lock renewal failed (the job continues)")
 
 
 async def _lock_ttl(session: AsyncSession) -> int:
@@ -870,8 +904,13 @@ _TRANSIENT_ERRORS = frozenset(
 #: par salve d'échecs).
 WATCHDOG_MAX_CONSECUTIVE_FAILURES = 4
 #: Un échec trop récent est sauté (anti-thrash juste après l'échec) ;
-#: ``completed_at`` NULL (legacy) = pas de grâce.
+#: ``completed_at`` NULL (legacy) → âge inconnu → pas de grâce, mais pas de
+#: relance non plus (cf. ``_WATCHDOG_MAX_JOB_AGE``).
 _WATCHDOG_GRACE = timedelta(minutes=5)
+#: Fraîcheur maximale d'un candidat : FAILED plus vieux (ou d'âge inconnu) =
+#: analyse abandonnée, pas un « incident courant » → jamais resume (spec
+#: 2026-12-18-lock-heartbeat : le job SABV du 1er décembre, 17 jours).
+_WATCHDOG_MAX_JOB_AGE = timedelta(hours=48)
 #: Verrou redis anti-chevauchement des ticks (motif SETNX des verrous modèle,
 #: TTL court) : deux ticks chevauchés ne doivent pas double-resumer. Non
 #: libéré en fin de tick : le TTL (< période du beat) expire de lui-même.
@@ -911,8 +950,8 @@ async def _watchdog_alert(session: AsyncSession, last: InferenceJob, project: Pr
 
 async def _watchdog_pass(session: AsyncSession) -> dict:
     """Un tick de watchdog : pour chaque couple (projet, search) dont le DERNIER
-    job est FAILED avec une erreur de classe transitoire, resume (borné) ou
-    email le lanceur au plafond.
+    job est FAILED avec une erreur de classe transitoire ET frais (``completed_at``
+    connu ≤ 48 h), resume (borné) ou email le lanceur au plafond.
 
     Resume = réplique du contrat trigger-resume (``api/v1/inference.py``) :
     nouveau job PENDING copiant la définition du dernier, transaction unique
@@ -943,13 +982,20 @@ async def _watchdog_pass(session: AsyncSession) -> dict:
         if last.status != InferenceJobStatus.FAILED or not _is_transient_error(last.error):
             continue  # état normal ou échec déterministe : pas un candidat
         reason = None
-        # 1. Grâce : échec trop récent → skip (completed_at NULL = pas de grâce)
+        # 1. Grâce : échec trop récent → skip. 1bis. Fraîcheur : âge inconnu
+        #    (completed_at NULL, legacy) ou > 48 h (analyse abandonnée) → skip.
+        #    Avant le comptage de chaîne : un job stale n'entame pas la chaîne n.
         if last.completed_at is not None:
             completed = last.completed_at
             if completed.tzinfo is None:  # SQLite rend des datetimes naive
                 completed = completed.replace(tzinfo=UTC)
-            if datetime.now(UTC) - completed < _WATCHDOG_GRACE:
+            age = datetime.now(UTC) - completed
+            if age < _WATCHDOG_GRACE:
                 reason = "grace period"
+            elif age > _WATCHDOG_MAX_JOB_AGE:
+                reason = "failed more than 48h ago (stale)"
+        else:
+            reason = "no completion timestamp (age unknown)"
         # 2. « une analyse à la fois » : tout PENDING/RUNNING du projet (même
         #    garde que le trigger/resume)
         if reason is None:

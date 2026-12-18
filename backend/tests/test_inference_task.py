@@ -1,6 +1,7 @@
 """Tests for the mass inference task (app/tasks/inference.py) — 100% offline."""
 
 import asyncio
+import contextlib
 import json
 import uuid
 
@@ -26,7 +27,14 @@ from app.inference import InferenceError, OpenAICompatibleService
 from app.searches import ensure_default_search
 from app.settings.service import set_setting
 from app.tasks import inference as inference_task_module
-from app.tasks.inference import ModelBusy, _release_lock, _run_inference, _triage, inference_task
+from app.tasks.inference import (
+    ModelBusy,
+    _periodic_renew,
+    _release_lock,
+    _run_inference,
+    _triage,
+    inference_task,
+)
 
 
 class FakeInference(OpenAICompatibleService):
@@ -494,7 +502,8 @@ async def test_warmup_skipped_for_openai_api_model(engine, session, fake_redis):
 
 
 async def test_lock_key_ttl_and_token(engine, session, fake_redis):
-    """Key inference:lock:<backend>:<identifier>, SET NX, TTL = timeout + 300 s, hex token."""
+    """Key inference:lock:<backend>:<identifier>, SET NX, TTL = 90 s fixe (renouvellement
+    périodique), hex token."""
     project = Project(title="P", created_by=None, status=ProjectStatus.FROZEN)
     session.add(project)
     await session.commit()
@@ -520,7 +529,7 @@ async def test_lock_key_ttl_and_token(engine, session, fake_redis):
     key, token, nx, ex = fake_redis.set_calls[0]
     assert key == "inference:lock:OLLAMA:qwen3:4b"
     assert nx is True
-    assert ex == 900  # 600 s (inference_timeout) + 300 s
+    assert ex == 90  # TTL fixe, indépendant de inference_timeout (600 s ici)
     assert len(token) == 32 and all(c in "0123456789abcdef" for c in token)
 
 
@@ -966,8 +975,8 @@ async def test_prefilter_ollama_native_with_extra_body_when_main_is_openai_api(
 
 
 async def test_lock_renewed_before_each_model_call(engine, session, fake_redis):
-    """The TTL (timeout + 300 s) bounds ONE call, not the job: renewed (EXPIRE, same TTL)
-    just before each model call, warm-up included."""
+    """The short TTL (90 s) bounds ONE renewal gap, not the job: renewed (EXPIRE, same
+    TTL) before each model call (warm-up included) and periodically every 30 s."""
     project, prompt = await _project_prompt(session)
     session.add(ModelRegistry(name="Kev-4B", model_identifier="x", backend_type="OLLAMA"))
     await session.commit()
@@ -983,7 +992,7 @@ async def test_lock_renewed_before_each_model_call(engine, session, fake_redis):
     assert len(infers) == 3  # 1 warm-up + 2 articles
     assert all(ev[i - 1] == "expire" for i in infers)
     assert fake_redis.expire_calls and all(
-        c == ("inference:lock:OLLAMA:x", 420) for c in fake_redis.expire_calls
+        c == ("inference:lock:OLLAMA:x", 90) for c in fake_redis.expire_calls
     )
 
 
@@ -1203,8 +1212,8 @@ async def test_running_commit_failure_marks_job_failed(engine, session, fake_red
 
 
 async def test_lock_ttl_non_finite_timeout_falls_back(engine, session, fake_redis):
-    """inference_timeout = 'inf': TTL = 120 + 300 (same parser as the factory), no
-    OverflowError."""
+    """inference_timeout = 'inf' : le réglage n'alimente plus le TTL du verrou (fixe
+    90 s, renouvellement périodique) — pas d'OverflowError, le job tourne."""
     project, prompt = await _project_prompt(session)
     session.add(ModelRegistry(name="Kev-4B", model_identifier="x", backend_type="OLLAMA"))
     await session.commit()
@@ -1213,7 +1222,7 @@ async def test_lock_ttl_non_finite_timeout_falls_back(engine, session, fake_redi
     await _run_inference(
         str(job.id), session_factory=_factory(engine), inference=FakeInference(), redis=fake_redis
     )
-    assert fake_redis.set_calls[0][3] == 420
+    assert fake_redis.set_calls[0][3] == 90  # TTL fixe, indépendant de inference_timeout
 
 
 async def test_lock_busy_keeps_waiting_beyond_40_retries(engine, session, monkeypatch):
@@ -1306,6 +1315,110 @@ async def test_lock_prefilter_same_model_single_key(engine, session, fake_redis)
     )
     assert result["processed"] == 0
     assert [c[0] for c in fake_redis.set_calls] == ["inference:lock:OLLAMA:qwen3:4b"]
+
+
+# --- §3bis: renouvellement périodique des verrous (TTL court, spec 2026-12-18 §1) ---
+
+
+async def test_lock_acquired_with_short_ttl(engine, session, fake_redis):
+    """Acquisition SET NX ex=90 (TTL court fixe), pas timeout + 300 : un worker tué
+    laisse le verrou vivant ≤ 90 s (critère d'acceptation de la spec §1)."""
+    project, prompt = await _project_prompt(session)
+    session.add(ModelRegistry(name="Kev-4B", model_identifier="x", backend_type="OLLAMA"))
+    await session.commit()
+    await set_setting(session, "inference_timeout", "600")  # sans effet sur le TTL
+    job = await _job(session, project, prompt, "Kev-4B")
+    await _run_inference(
+        str(job.id), session_factory=_factory(engine), inference=FakeInference(), redis=fake_redis
+    )
+    key, _token, nx, ex = fake_redis.set_calls[0]
+    assert key == "inference:lock:OLLAMA:x"
+    assert nx is True
+    assert ex == inference_task_module._MODEL_LOCK_TTL_SECONDS == 90
+
+
+async def test_periodic_renew_unit():
+    """``_periodic_renew`` appelle ``heartbeat`` toutes les ``interval`` secondes
+    (indépendamment des appels modèle) ; ``cancel()`` l'arrête."""
+    calls = 0
+
+    async def beat():
+        nonlocal calls
+        calls += 1
+
+    task = asyncio.create_task(_periodic_renew(beat, 0.01))
+    await asyncio.sleep(0.05)
+    assert calls >= 2  # ~5 ticks en 50 ms
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    after_cancel = calls
+    await asyncio.sleep(0.05)
+    assert calls == after_cancel  # plus d'appels après cancel
+
+
+async def test_periodic_renew_survives_heartbeat_errors(caplog):
+    """Heartbeat qui lève (Redis coupé) → warning + tick suivant : le wrapper
+    survit (le job continue sans verrou, best-effort)."""
+    calls = 0
+
+    async def beat():
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("redis down")
+
+    with caplog.at_level("WARNING", logger="app.tasks.inference"):
+        task = asyncio.create_task(_periodic_renew(beat, 0.01))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    assert calls >= 2  # le 2e tick a lieu malgré l'erreur du 1er
+    assert any(r.levelname == "WARNING" and "renewal" in r.getMessage() for r in caplog.records)
+
+
+async def test_locks_renewed_during_long_model_call(engine, session, fake_redis, monkeypatch):
+    """Appel modèle ≥ 2 × l'intervalle → EXPIRE enregistrement PENDANT l'appel :
+    le renouvellement est indépendant de la fin de l'appel (worker tué pendant un
+    appel long → verrou expiré en ≤ TTL)."""
+    monkeypatch.setattr(inference_task_module, "_MODEL_LOCK_RENEW_SECONDS", 0.05)
+    project, prompt = await _project_prompt(session)
+    session.add(ModelRegistry(name="Kev-4B", model_identifier="x", backend_type="OLLAMA"))
+    await session.commit()
+    await _seed(session, project, prompt, None, n_articles=1)
+    job = await _job(session, project, prompt, "Kev-4B")
+
+    class Slow(FakeInference):
+        growths: list[int] = []
+
+        async def infer(self, model, system_prompt, user_prompt):
+            before = len(fake_redis.expire_calls)
+            await asyncio.sleep(0.25)  # ≥ 2 × l'intervalle (0.05 s)
+            Slow.growths.append(len(fake_redis.expire_calls) - before)
+            return await super().infer(model, system_prompt, user_prompt)
+
+    result = await _run_inference(
+        str(job.id), session_factory=_factory(engine), inference=Slow(), redis=fake_redis
+    )
+    assert result["processed"] == 1
+    assert Slow.growths and max(Slow.growths) >= 2  # renouvellements pendant l'appel
+
+
+async def test_renew_task_cancelled_after_job(engine, session, fake_redis):
+    """Un run complet ne laisse aucune tâche de renouvellement pendante (pas de
+    « Task was destroyed but it is pending ») : annulée dans le finally interne,
+    avant que le finally externe ne libère les verrous."""
+    project, prompt = await _project_prompt(session)
+    session.add(ModelRegistry(name="Kev-4B", model_identifier="x", backend_type="OLLAMA"))
+    await session.commit()
+    await _seed(session, project, prompt, None, n_articles=1)
+    job = await _job(session, project, prompt, "Kev-4B")
+    current = asyncio.current_task()
+    await _run_inference(
+        str(job.id), session_factory=_factory(engine), inference=FakeInference(), redis=fake_redis
+    )
+    pending = [t for t in asyncio.all_tasks() if t is not current and not t.done()]
+    assert pending == []
 
 
 # --- §4: small model outputs (invalid JSON, non-numeric confidence) ---
