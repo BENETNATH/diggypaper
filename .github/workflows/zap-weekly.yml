@@ -1,0 +1,115 @@
+name: ZAP weekly security scan
+
+# Every Monday, build the stack from source on an ephemeral GitHub runner,
+# run OWASP ZAP active scans against it, upload the reports, tear it down.
+# Findings keep the job GREEN (MD-3); only infrastructure errors go red.
+# The throwaway .env is generated at runtime on the runner — no real secret
+# ever touches this repo: the generated file never leaves the runner.
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: "30 6 * * 1"  # Monday 06:30 UTC (MD-4)
+  workflow_dispatch:
+
+jobs:
+  zap-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90  # uncached build (~10-20 min) + scans (MD-4)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      # Throwaway .env for the runner workspace (the repo .env is gitignored
+      # and absent from the checkout). Every variable compose marks `:?`
+      # (POSTGRES_PASSWORD, REDIS_PASSWORD, JWT_SECRET, ANON_SALT,
+      # ENCRYPTION_KEY) gets 32 random bytes at runtime — never hardcoded,
+      # never echoed; hex 64 satisfies app/core/crypto.py for ENCRYPTION_KEY.
+      # OLLAMA_MODE=off keeps the ollama profile down.
+      - name: Generate throwaway .env (runtime secrets)
+        run: |
+          umask 077
+          {
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)"
+            echo "REDIS_PASSWORD=$(openssl rand -hex 32)"
+            echo "JWT_SECRET=$(openssl rand -hex 32)"
+            echo "ANON_SALT=$(openssl rand -hex 32)"
+            echo "ENCRYPTION_KEY=$(openssl rand -hex 32)"
+            echo "OLLAMA_MODE=off"
+          } > .env
+          mkdir -p zap-reports
+
+      # Explicit subset: no ollama, no worker/worker-ingest (out of scan scope).
+      - name: Build and start the ephemeral stack
+        run: |
+          docker compose build backend frontend
+          docker compose up -d postgres redis backend frontend nginx
+
+      # No --wait (frontend may have no healthcheck): poll nginx until HTTP 200,
+      # then probe the OpenAPI spec candidates. SPEC_URL stays empty when none
+      # answers 200 — the API scan is then skipped (MD-2).
+      - name: Wait for nginx and probe the API spec
+        run: |
+          base=http://127.0.0.1:8080
+          ready=0
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$base/" || true)
+            if [ "$code" = "200" ]; then ready=1; break; fi
+            sleep 5
+          done
+          if [ "$ready" != "1" ]; then
+            echo "ERROR: nginx did not answer HTTP 200 within ~5 min" >&2
+            exit 1
+          fi
+          spec_url=""
+          for path in /api/v1/openapi.json /openapi.json /api/openapi.json; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$base$path" || true)
+            if [ "$code" = "200" ]; then spec_url="$base$path"; break; fi
+          done
+          echo "SPEC_URL=$spec_url" >> "$GITHUB_ENV"
+
+      # Scan exit codes (zaproxy docs, MD-3): 0=clean, 1=failures, 2=warnings,
+      # 3=any other error — rc <= 2 stays GREEN, rc >= 3 fails the step.
+      # Reports are written to /zap/wrk, mounted from zap-reports/ in the
+      # workspace, so they are already in the workspace (no copy step).
+      - name: Run ZAP scans
+        run: |
+          rc=0
+          docker run --network host -v "$PWD/zap-reports:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
+            zap-full-scan.py -t http://127.0.0.1:8080 -r zap-web.html -J zap-web.json -w zap-web.md || rc=$?
+          if [ "$rc" -ge 3 ]; then
+            echo "ERROR: web scan infrastructure failure (rc=$rc)" >&2
+            exit 1
+          fi
+          echo "Web scan finished (rc=$rc — findings tolerated per MD-3)"
+
+          if [ -n "${SPEC_URL:-}" ]; then
+            rc=0
+            docker run --network host -v "$PWD/zap-reports:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
+              zap-api-scan.py -t "$SPEC_URL" -f openapi -r zap-api.html -J zap-api.json -w zap-api.md || rc=$?
+            if [ "$rc" -ge 3 ]; then
+              echo "ERROR: API scan infrastructure failure (rc=$rc)" >&2
+              exit 1
+            fi
+            echo "API scan finished (rc=$rc — findings tolerated per MD-3)"
+          else
+            echo "No OpenAPI spec reachable behind nginx — API scan skipped (MD-2)"
+          fi
+          ls -la zap-reports
+
+      - name: Upload ZAP reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: zap-reports
+          path: zap-reports
+          retention-days: 30
+
+      # The runner is throwaway: teardown must never turn the job red, and
+      # `|| true` also covers a failed earlier step (missing .env → compose
+      # interpolation error on `down`).
+      - name: Teardown the stack
+        if: always()
+        run: |
+          docker compose down -v || true
