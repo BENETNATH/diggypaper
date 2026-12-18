@@ -27,7 +27,7 @@ import os
 import threading
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from redis.asyncio import Redis as _Redis
@@ -37,7 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import metrics
 from app.article_text import fill_prompt
-from app.celery_app import celery_app
+from app.celery_app import _INTERRUPTED, celery_app
 from app.core.config import get_settings
 from app.db.base import DATABASE_URL as _IMPORT_TIME_DATABASE_URL
 from app.db.base import make_engine
@@ -53,9 +53,11 @@ from app.db.models import (
     ProjectStatus,
     PromptTemplate,
     Search,
+    User,
 )
 from app.emails import Mailer
 from app.gold_examples import examples_block, pick_examples
+from app.i18n import t
 from app.inference import (
     InferenceError,
     OpenAICompatibleService,
@@ -843,3 +845,262 @@ async def _record_failure(session: AsyncSession, job: InferenceJob, exc: Excepti
 def _sanitize(exc: BaseException) -> str:
     """Short message (no raw traceback, no URL or secret)."""
     return str(exc)[:500] or type(exc).__name__
+
+
+# --- Watchdog : auto-resume borné des jobs FAILED (spec 2026-12-18 §2) -----------
+
+#: Classes d'erreurs transitoires auto-resumées par le watchdog (une panne
+#: passerelle ne doit pas tuer un job de plusieurs semaines). Exclues :
+#: « cancelled » (volontaire), les autres 4xx (déterministes), 429 (limitation
+#: prolongée = décision humaine), toute autre erreur (bogue programme → humain).
+_TRANSIENT_ERRORS = frozenset(
+    {
+        "timeout",
+        "connection_error",
+        "HTTP 500",
+        "HTTP 502",
+        "HTTP 503",
+        "HTTP 504",
+        _INTERRUPTED,  # relance serveur (balayage worker_ready)
+    }
+)
+
+#: Jobs FAILED transitoires CONSÉCUTIFS au-delà desquels le watchdog ne resume
+#: plus et email le lanceur une fois par chaîne (« borné » : 3 auto-resumes
+#: par salve d'échecs).
+WATCHDOG_MAX_CONSECUTIVE_FAILURES = 4
+#: Un échec trop récent est sauté (anti-thrash juste après l'échec) ;
+#: ``completed_at`` NULL (legacy) = pas de grâce.
+_WATCHDOG_GRACE = timedelta(minutes=5)
+#: Verrou redis anti-chevauchement des ticks (motif SETNX des verrous modèle,
+#: TTL court) : deux ticks chevauchés ne doivent pas double-resumer. Non
+#: libéré en fin de tick : le TTL (< période du beat) expire de lui-même.
+_WATCHDOG_LOCK_KEY = "inference_watchdog"
+_WATCHDOG_LOCK_TTL = 300
+
+
+def _is_transient_error(error: str | None) -> bool:
+    """Classe transitoire (watchdog) : correspondance exacte, ou préfixe
+    « model busy: abandoned… » (retries épuisés sur le verrou modèle)."""
+    if error is None:
+        return False
+    return error in _TRANSIENT_ERRORS or error.startswith("model busy: abandoned")
+
+
+async def _watchdog_alert(session: AsyncSession, last: InferenceJob, project: Project) -> None:
+    """E-mail plafond au lanceur (best-effort, même mécanisme et forme que les
+    e-mails d'export), PUIS marque du dernier job (``result_json.watchdog_alerted``,
+    merge JSONB — pas de migration) : un job déjà marqué n'est jamais re-emailé."""
+    try:
+        user = await session.get(User, last.created_by) if last.created_by else None
+        mailer = await _make_mailer(session)
+        if user is not None and user.email and mailer is not None:
+            lang = user.language_preference or "en"
+            link = f"{get_settings().app_base_url.rstrip('/')}/projects/{project.id}/articles"
+            params = {"project": project.title, "run": last.name or "", "link": link}
+            await mailer.send(
+                user.email,
+                t(lang, "inference_watchdog_cap_subject", **params),
+                t(lang, "inference_watchdog_cap_body", **params),
+            )
+    except Exception:  # noqa: BLE001 - e-mail best-effort : ne bloque jamais le watchdog
+        logger.exception("inference watchdog: cap e-mail failed (job %s)", last.id)
+    last.result_json = {**(last.result_json or {}), "watchdog_alerted": True}
+    await session.commit()
+
+
+async def _watchdog_pass(session: AsyncSession) -> dict:
+    """Un tick de watchdog : pour chaque couple (projet, search) dont le DERNIER
+    job est FAILED avec une erreur de classe transitoire, resume (borné) ou
+    email le lanceur au plafond.
+
+    Resume = réplique du contrat trigger-resume (``api/v1/inference.py``) :
+    nouveau job PENDING copiant la définition du dernier, transaction unique
+    insert + commit, PUIS ``inference_task.delay`` (risque hérité broker-down →
+    PENDING orphelin, déjà documenté dans l'endpoint).
+    """
+    from app.api.v1.inference import _next_run_name  # import paresseux (précédent tasks/export.py)
+
+    out = {"resumed": 0, "alerted": 0, "skipped": 0}
+    # Une ligne par RUN (pas par article) : le scan complet reste bon marché et
+    # c'est le seul moyen portable d'obtenir « dernier job par groupe »
+    # (pas de DISTINCT ON : les tests tournent sur SQLite).
+    rows = (
+        (
+            await session.execute(
+                select(InferenceJob).order_by(
+                    InferenceJob.created_at.desc(), InferenceJob.id.desc()
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    latest: dict[tuple, InferenceJob] = {}
+    for job in rows:  # ordre global descendant → le 1er vu par groupe = le dernier
+        latest.setdefault((job.project_id, job.search_id), job)
+    for last in latest.values():
+        if last.status != InferenceJobStatus.FAILED or not _is_transient_error(last.error):
+            continue  # état normal ou échec déterministe : pas un candidat
+        reason = None
+        # 1. Grâce : échec trop récent → skip (completed_at NULL = pas de grâce)
+        if last.completed_at is not None:
+            completed = last.completed_at
+            if completed.tzinfo is None:  # SQLite rend des datetimes naive
+                completed = completed.replace(tzinfo=UTC)
+            if datetime.now(UTC) - completed < _WATCHDOG_GRACE:
+                reason = "grace period"
+        # 2. « une analyse à la fois » : tout PENDING/RUNNING du projet (même
+        #    garde que le trigger/resume)
+        if reason is None:
+            active = (
+                await session.execute(
+                    select(InferenceJob.id)
+                    .where(
+                        InferenceJob.project_id == last.project_id,
+                        InferenceJob.status.in_(
+                            [InferenceJobStatus.PENDING, InferenceJobStatus.RUNNING]
+                        ),
+                    )
+                    .limit(1)
+                )
+            ).first()
+            if active is not None:
+                reason = "analysis already in progress"
+        # 3. Corpus gelé (comme le trigger) ; 4. search_id NOT NULL ; 5. template
+        project = search = prompt = None
+        if reason is None:
+            project = await session.get(Project, last.project_id) if last.project_id else None
+            if project is None or project.status not in (
+                ProjectStatus.FROZEN,
+                ProjectStatus.COMPLETED,
+            ):
+                reason = "project corpus not frozen"
+        if reason is None and last.search_id is None:
+            reason = "legacy job without search"
+        if reason is None:
+            search = await session.get(Search, last.search_id)
+            if last.prompt_template_id is not None:
+                prompt = await session.get(PromptTemplate, last.prompt_template_id)
+            if search is None:
+                reason = "search not found"
+            elif prompt is None:
+                reason = "prompt template not found"
+        if reason is not None:
+            out["skipped"] += 1
+            logger.info("inference watchdog: skip job %s (%s)", last.id, reason)
+            continue
+        # Chaîne de FAILED transitoires CONSÉCUTIFS pour cette search (rechargée
+        # par un COMPLETED ou un échec non transitoire), en remontant depuis le
+        # dernier job.
+        chain = (
+            await session.execute(
+                select(InferenceJob.status, InferenceJob.error)
+                .where(
+                    InferenceJob.project_id == last.project_id,
+                    in_search(InferenceJob.search_id, search),
+                )
+                .order_by(InferenceJob.created_at.desc(), InferenceJob.id.desc())
+            )
+        ).all()
+        n = 0
+        for status, error in chain:
+            if status == InferenceJobStatus.FAILED and _is_transient_error(error):
+                n += 1
+            else:
+                break
+        if n > WATCHDOG_MAX_CONSECUTIVE_FAILURES:
+            continue  # au-delà du plafond : silencieux (spec §2)
+        if n == WATCHDOG_MAX_CONSECUTIVE_FAILURES:
+            if (last.result_json or {}).get("watchdog_alerted"):
+                out["skipped"] += 1
+                logger.info("inference watchdog: skip job %s (plafond, déjà alerté)", last.id)
+                continue
+            await _watchdog_alert(session, last, project)
+            out["alerted"] += 1
+            logger.info(
+                "inference watchdog: plafond atteint (job %s, chaîne n=%d), lanceur e-mailé",
+                last.id,
+                n,
+            )
+            continue
+        # n < plafond : resume (réplique du contrat trigger-resume)
+        name = await _next_run_name(session, last.project_id, search)
+        job = InferenceJob(
+            project_id=last.project_id,
+            search_id=last.search_id,
+            name=name,
+            definition_hash=last.definition_hash,
+            options=last.options,
+            resume_after=last.resume_after or last.created_at,
+            prompt_template_id=last.prompt_template_id,
+            model_used=last.model_used,
+            prefilter_model=last.prefilter_model,
+            status=InferenceJobStatus.PENDING,
+            created_by=last.created_by,
+        )
+        session.add(job)
+        await session.commit()  # transaction unique : insert + commit, PUIS delay
+        inference_task.delay(str(job.id))
+        out["resumed"] += 1
+        logger.info(
+            "inference watchdog: resume job %s -> %s (%s, chaîne n=%d)", last.id, job.id, name, n
+        )
+    return out
+
+
+async def _run_watchdog(
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    redis: _Redis | None = None,
+) -> dict:
+    """Tick du watchdog : verrou redis (SETNX) anti-chevauchement, puis un pass.
+
+    ``session_factory`` / ``redis`` injectables (tests) ; sinon engine par run +
+    client à la demande (même motif que ``_run_inference``). Redis en panne →
+    tick sauté (fail-closed comme le verrou modèle : sans verrou, deux ticks
+    chevauchés pourraient double-resumer).
+    """
+    session_factory = session_factory or _session_factory_override
+    engine = None
+    if session_factory is None:
+        engine, session_factory = _make_session_factory()
+    redis_client = redis
+    own_redis = False
+    try:
+        if redis_client is None:
+            from redis import asyncio as redis_asyncio
+
+            redis_client = redis_asyncio.from_url(
+                os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+            )
+            own_redis = True
+        try:
+            acquired = await redis_client.set(
+                _WATCHDOG_LOCK_KEY, "tick", nx=True, ex=_WATCHDOG_LOCK_TTL
+            )
+        except RedisError as exc:
+            # hôte interne : log seul, jamais dans un job.error
+            logger.warning("inference watchdog: Redis indisponible, tick ignoré (%s)", exc)
+            return {"skipped": "redis_unavailable"}
+        if not acquired:
+            logger.info("inference watchdog: tick déjà en cours (verrou held)")
+            return {"skipped": "lock_held"}
+        async with session_factory() as session:
+            return await _watchdog_pass(session)
+    finally:
+        if own_redis:
+            try:
+                await redis_client.aclose()
+            except Exception:  # noqa: BLE001 - fermer le client ne casse pas le tick
+                pass
+        if engine is not None:
+            await engine.dispose()
+
+
+@celery_app.task(name="diggypaper.inference_watchdog")
+def inference_watchdog_task() -> dict:
+    """Beat task (toutes les 10 min, spec 2026-12-18 §2) : auto-resume borné des
+    jobs FAILED sur erreurs transitoires + e-mail plafond au lanceur."""
+    result = asyncio.run(_run_watchdog())
+    logger.info("inference watchdog: %s", result)
+    return result

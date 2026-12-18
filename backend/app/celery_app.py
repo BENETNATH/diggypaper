@@ -62,6 +62,12 @@ celery_app.conf.update(
         },
         # Corpus watch: one pass per day (spec 2026-11-07-veille-automatisee).
         "watch": {"task": "diggypaper.watch", "schedule": crontab(minute=0, hour=3)},
+        # Watchdog: auto-resume borné des jobs FAILED sur erreurs transitoires
+        # + e-mail plafond au lanceur (spec 2026-12-18-inference-resilience-gateway §2).
+        "inference_watchdog": {
+            "task": "diggypaper.inference_watchdog",
+            "schedule": crontab(minute="*/10"),
+        },
     },
 )
 

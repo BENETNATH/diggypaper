@@ -54,10 +54,13 @@ async def _throttle(model_key: str) -> None:
 
 #: Transient failures retried by ``infer`` (timeout, connection, 429/5xx): one blip
 #: must not fail a multi-hour job. Same policy as ``app.pubmed`` (Retry-After honored).
-_ATTEMPTS = 3
+#: spec 2026-12-18 §1 : un article absorbe ~1 h de panne passerelle (10 essais +
+#: backoff plafonné ≈ 28 min en réponse rapide, ≈ 48–78 min avec les timeouts).
+_ATTEMPTS = 10
 _RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
-_RETRY_BACKOFF_SECONDS = 2.0  # 2 s then 4 s
-_RETRY_AFTER_MAX = 60.0  # a worker does not sleep an hour over a header
+_RETRY_BACKOFF_SECONDS = 15.0  # exponentiel : 15, 30, 60, 120, 240, …
+_RETRY_BACKOFF_MAX_SECONDS = 300.0  # plafond du backoff calculé
+_RETRY_AFTER_MAX = 300.0  # un Retry-After honnête ≤ 300 s est respecté en entier
 
 #: Mocked in tests (no real sleep).
 _sleep = asyncio.sleep
@@ -67,7 +70,7 @@ def _retry_wait(attempt: int, resp: httpx.Response | None = None) -> float:
     after = resp.headers.get("Retry-After", "") if resp is not None else ""
     if after.isdigit():
         return min(float(after), _RETRY_AFTER_MAX)
-    return _RETRY_BACKOFF_SECONDS * 2**attempt
+    return min(_RETRY_BACKOFF_SECONDS * 2**attempt, _RETRY_BACKOFF_MAX_SECONDS)
 
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")

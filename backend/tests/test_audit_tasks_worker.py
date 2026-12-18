@@ -65,16 +65,23 @@ def _service(responses):
     return OpenAICompatibleService("http://llm.test/v1", http=client), calls
 
 
-async def test_infer_retries_503_then_succeeds(sleeps):
-    svc, calls = _service([httpx.Response(503), 200])
+async def test_infer_retries_504_then_succeeds(sleeps):
+    svc, calls = _service([httpx.Response(504), 200])
     assert await svc.infer("m", "s", "u") == {"ok": True}
-    assert len(calls) == 2 and sleeps == [2.0]
+    assert len(calls) == 2 and sleeps == [15.0]
+
+
+async def test_infer_honors_retry_after_within_cap(sleeps):
+    """Retry-After ≤ 300 respecté en entier (spec 2026-12-18 §1)."""
+    svc, _calls = _service([httpx.Response(429, headers={"Retry-After": "120"}), 200])
+    assert await svc.infer("m", "s", "u") == {"ok": True}
+    assert sleeps == [120.0]
 
 
 async def test_infer_honors_retry_after_capped(sleeps):
-    svc, calls = _service([httpx.Response(429, headers={"Retry-After": "3600"}), 200])
+    svc, _calls = _service([httpx.Response(429, headers={"Retry-After": "999"}), 200])
     assert await svc.infer("m", "s", "u") == {"ok": True}
-    assert sleeps == [60.0]
+    assert sleeps == [300.0]
 
 
 async def test_infer_retries_timeout_then_succeeds(sleeps):
@@ -90,11 +97,21 @@ async def test_infer_400_is_not_retried(sleeps):
     assert len(calls) == 1 and sleeps == []
 
 
-async def test_infer_gives_up_after_three_attempts(sleeps):
-    svc, calls = _service([httpx.Response(502)])
-    with pytest.raises(InferenceError, match="HTTP 502"):
+async def test_infer_gives_up_after_ten_attempts(sleeps):
+    """Une panne passerelle d'~1 h est absorbée par article (spec 2026-12-18 §1) :
+    10 essais, backoff exponentiel plafonné à 300 s."""
+    svc, calls = _service([httpx.Response(504)])
+    with pytest.raises(InferenceError, match="HTTP 504"):
         await svc.infer("m", "s", "u")
-    assert len(calls) == 3 and sleeps == [2.0, 4.0]
+    assert len(calls) == 10
+    assert sleeps == [15.0, 30.0, 60.0, 120.0, 240.0, 300.0, 300.0, 300.0, 300.0]
+
+
+async def test_infer_persistent_timeout_gives_up(sleeps):
+    svc, calls = _service([httpx.ReadTimeout("slow")])
+    with pytest.raises(InferenceError, match="timeout"):
+        await svc.infer("m", "s", "u")
+    assert len(calls) == 10
 
 
 # --- 2. Restart recovery scoped to the worker's queues ----------------------
