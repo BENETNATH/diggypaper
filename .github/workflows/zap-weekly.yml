@@ -39,6 +39,8 @@ jobs:
             echo "OLLAMA_MODE=off"
           } > .env
           mkdir -p zap-reports
+          # ZAP container runs as non-root; dir is runner-owned — safe to open up (ephemeral runner, no secrets in this folder).
+          chmod 777 zap-reports
 
       # Explicit subset: no ollama, no worker/worker-ingest (out of scan scope).
       - name: Build and start the ephemeral stack
