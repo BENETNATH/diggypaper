@@ -784,8 +784,7 @@
     "deletedBy": "Deleted by",
     "restoreFailed": "Could not restore",
     "iconEmpty": "Trash – empty",
-    "iconCount_one": "Trash – {count} item",
-    "iconCount_other": "Trash – {count} items"
+    "iconCount": "Trash – {count, plural, one {# item} other {# items}}"
   },
   "inference": {
     "prefilterShort": "Pre-filter",

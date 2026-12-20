@@ -784,8 +784,7 @@
     "deletedBy": "Gelöscht von",
     "restoreFailed": "Wiederherstellung fehlgeschlagen",
     "iconEmpty": "Papierkorb – leer",
-    "iconCount_one": "Papierkorb – {count} Element",
-    "iconCount_other": "Papierkorb – {count} Elemente"
+    "iconCount": "Papierkorb – {count, plural, one {# Element} other {# Elemente}}"
   },
   "inference": {
     "prefilterShort": "Vorfilter",

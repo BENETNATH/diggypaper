@@ -784,8 +784,7 @@
     "deletedBy": "Supprimé par",
     "restoreFailed": "Restauration impossible",
     "iconEmpty": "Corbeille – vide",
-    "iconCount_one": "Corbeille – {count} élément",
-    "iconCount_other": "Corbeille – {count} éléments"
+    "iconCount": "Corbeille – {count, plural, one {# élément} other {# éléments}}"
   },
   "inference": {
     "prefilterShort": "Pré-filtre",
