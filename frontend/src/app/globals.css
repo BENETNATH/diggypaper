@@ -192,6 +192,42 @@
   .no-native-scrollbar::-webkit-scrollbar {
     display: none;
   }
+  /* Ligne d'undo (spec 2026-12-20-corbeille-commune R10) : fond teinté primary.
+     JAMAIS mélangé à var(--surface) (teinte explicite 0° = dérive rose mesurée
+     sur la maquette 2026-12-20). Bordure accent + barre gauche : la teinte seule
+     ne suffit pas en dark (surface-muted ≈ carte). */
+  .undo-tint {
+    background-color: color-mix(in oklch, var(--primary) 12%, transparent);
+    border: 1px solid color-mix(in oklch, var(--primary) 45%, transparent);
+    border-left: 4px solid var(--primary);
+  }
+  /* Entrée + glow de la ligne d'undo (maquette). prefers-reduced-motion est
+     neutralisé par le bloc global @media plus haut ; UndoRow n'ajoute la classe
+     que sans reduced-motion (testable en jest via matchMedia). */
+  .undo-row-in {
+    animation:
+      undo-in 280ms var(--ease-out) both,
+      undo-glow 620ms var(--ease-out) 320ms 2;
+  }
+  @keyframes undo-in {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  @keyframes undo-glow {
+    0%,
+    100% {
+      box-shadow: 0 0 0 0 color-mix(in oklch, var(--primary) 0%, transparent);
+    }
+    50% {
+      box-shadow: 0 0 0 7px color-mix(in oklch, var(--primary) 30%, transparent);
+    }
+  }
   /* Skeleton (frontend-design-pro : skeleton > spinner) */
   .skeleton {
     position: relative;

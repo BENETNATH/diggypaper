@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import * as api from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import BenchmarksPage from "@/app/projects/[id]/benchmarks/page";
@@ -29,6 +29,7 @@ jest.mock("@/lib/api", () => ({
   getProject: jest.fn().mockResolvedValue({ article_count: 10, role_in_project: "LEAD" }),
   cancelBenchmark: jest.fn(),
   deleteBenchmark: jest.fn(),
+  restoreBenchmark: jest.fn(),
   rerunBenchmark: jest.fn(),
   retryBenchmarkErrors: jest.fn(),
   getComparison: jest.fn().mockImplementation(() => new Promise(() => {})),
@@ -125,4 +126,40 @@ test("a deleted concordance search falls back to a live option", async () => {
   );
   expect(screen.getByTestId("cmp-searchid")).toHaveTextContent("s1");
   expect(screen.getByTestId("agr-searchid")).toHaveTextContent("s1");
+});
+
+// spec 2026-12-20-corbeille §5 : la suppression d'un run terminé est directe
+// (soft delete) + ligne d'undo inline — le Modal de confirmation est retiré.
+// L'ARRÊT d'un run en cours garde sa Modal (travail en cours).
+test("deleting a finished run is direct with an inline undo (spec 2026-12-20)", async () => {
+  const run: api.BenchmarkRun = {
+    id: "r1",
+    project_id: "p1",
+    search_id: "s1",
+    prompt_template_id: null,
+    models_tested: ["m1"],
+    variants: [],
+    options: null,
+    progress: null,
+    status: "COMPLETED",
+    created_at: "2026-12-20T10:00:00Z",
+  };
+  (api.listBenchmarks as jest.Mock)
+    .mockReset()
+    .mockResolvedValueOnce([run])
+    .mockResolvedValue([]);
+  (api.deleteBenchmark as jest.Mock).mockReset().mockResolvedValue(undefined);
+  (api.restoreBenchmark as jest.Mock).mockReset().mockResolvedValue(run);
+  renderPage();
+  expect(await screen.findByText("status_COMPLETED")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "delete" }));
+  await waitFor(() => expect(api.deleteBenchmark).toHaveBeenCalledWith("p1", "r1"));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  // la ligne d'undo prend la place du run supprimé
+  const row = await screen.findByRole("status");
+  expect(row).toHaveTextContent("deleted");
+  // « undo » restaure le run
+  fireEvent.click(within(row).getByRole("button", { name: "undo" }));
+  await waitFor(() => expect(api.restoreBenchmark).toHaveBeenCalledWith("p1", "r1"));
+  await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
 });

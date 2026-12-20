@@ -9,7 +9,6 @@ import {
   createWatch,
   deleteWatch,
   errorKey,
-  listDeletedWatches,
   listWatches,
   restoreWatch,
   runWatch,
@@ -22,6 +21,8 @@ import { RequireAuth } from "@/components/RequireAuth";
 import { Button } from "@/components/ui/Button";
 import { EmptyState, ErrorBanner, Skeleton } from "@/components/ui/Feedback";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/Field";
+import { TrashPanel } from "@/components/TrashPanel";
+import { UndoRow } from "@/components/UndoRow";
 import CriteriaBuilder from "./CriteriaBuilder";
 
 const SOURCES = [
@@ -166,37 +167,8 @@ function PauseIcon() {
   );
 }
 
-/** Ligne d'annulation inline (spec 2026-12-20 R6) : dans la liste, au droit de la
- * veille supprimée — pas de toast viewport (Feedback.tsx inchangé) ; persistante sans
- * timer, slot unique ; role=status (annonce SR polie). */
-function UndoRow({
-  target,
-  busy,
-  onUndo,
-}: {
-  target: { sourceName: string; query: string };
-  busy: boolean;
-  onUndo: () => void;
-}) {
-  const t = useTranslations("watches");
-  return (
-    <div
-      role="status"
-      className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-muted p-3"
-    >
-      <p className="min-w-0 truncate text-sm" title={`${target.sourceName} – ${target.query}`}>
-        <span className="font-medium text-foreground">{t("deleteSuccess")}</span>
-        <span className="text-muted">
-          {" · "}
-          {target.sourceName} – {target.query}
-        </span>
-      </p>
-      <Button size="sm" loading={busy} onClick={onUndo} className="shrink-0">
-        {t("undo")}
-      </Button>
-    </div>
-  );
-}
+/** Ligne d'annulation inline : composant partagé UndoRow (spec 2026-12-20 R10 —
+ * même composant/animation que modèles, gold et benchmarks). */
 
 function WatchCard({
   watch,
@@ -431,7 +403,6 @@ function WatchesContent() {
   const searchId = useSearchId(projectId);
   const { searches } = useSearches(projectId, searchId);
   const [watches, setWatches] = useState<Watch[] | null>(null);
-  const [deleted, setDeleted] = useState<Watch[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -444,12 +415,14 @@ function WatchesContent() {
     query: string;
     index: number;
   } | null>(null);
+  // Le panneau Corbeille (commun, spec §4) se resynchronise après chaque
+  // suppression / restauration de la page.
+  const [trashTick, setTrashTick] = useState(0);
 
   const load = useCallback(() => {
-    return Promise.all([listWatches(projectId), listDeletedWatches(projectId)])
-      .then(([ws, ds]) => {
+    return listWatches(projectId)
+      .then((ws) => {
         setWatches(ws);
-        setDeleted(ds);
         setError(null);
       })
       .catch((e) => setError(toError(e)));
@@ -508,6 +481,7 @@ function WatchesContent() {
       // la ligne prend la place de la carte supprimée et reste jusqu'à Annuler
       // ou au rechargement de page (R6 — la corbeille fait foi).
       setUndo({ id, sourceName: target.source_name, query: target.query, index });
+      setTrashTick((n) => n + 1);
       await load();
     } catch (err) {
       setError(failMessage(err, t("deleteFailed")));
@@ -516,7 +490,7 @@ function WatchesContent() {
     }
   }
 
-  /** Annulation de la ligne inline et « Restaurer » de la corbeille : la même action. */
+  /** Annulation de la ligne inline : la veille revient dans la liste (R6). */
   async function restore(id: string) {
     setBusy(`restore:${id}`);
     setError(null);
@@ -524,6 +498,7 @@ function WatchesContent() {
       await restoreWatch(projectId, id);
       // la réapparition de la veille est le feedback de succès (R6 — pas de message superflu)
       setUndo((u) => (u?.id === id ? null : u));
+      setTrashTick((n) => n + 1);
       await load();
     } catch (err) {
       setError(failMessage(err, t("restoreFailed")));
@@ -534,7 +509,6 @@ function WatchesContent() {
 
   if (error && !watches) return <ErrorBanner message={error} onRetry={() => void load()} />;
   if (!watches || !searches) return <Skeleton rows={3} />;
-  const trash = deleted ?? [];
 
   return (
     <div className="flex flex-col gap-4">
@@ -545,6 +519,14 @@ function WatchesContent() {
         </div>
         <Button onClick={() => setShowForm((v) => !v)}>{t("new")}</Button>
       </div>
+
+      {/* Corbeille commune (spec 2026-12-20 §4) : remplace la section corbeille
+          inline per-projet — le GET /trash global la substitue. */}
+      <TrashPanel
+        projectId={projectId}
+        reloadToken={trashTick}
+        onRestored={() => void load()}
+      />
 
       {error && <ErrorBanner message={error} />}
 
@@ -568,9 +550,11 @@ function WatchesContent() {
             <Fragment key={w.id}>
               {undo?.index === i && (
                 <UndoRow
-                  target={undo}
+                  title={t("deleteSuccess")}
+                  detail={`${undo.sourceName} – ${undo.query}`}
                   busy={busy === `restore:${undo.id}`}
                   onUndo={() => void restore(undo.id)}
+                  undoLabel={t("undo")}
                 />
               )}
               <WatchCard
@@ -585,50 +569,14 @@ function WatchesContent() {
           {/* veille supprimée en fin de liste : la ligne prend sa place après les cartes */}
           {undo && undo.index >= watches.length && (
             <UndoRow
-              target={undo}
+              title={t("deleteSuccess")}
+              detail={`${undo.sourceName} – ${undo.query}`}
               busy={busy === `restore:${undo.id}`}
               onUndo={() => void restore(undo.id)}
+              undoLabel={t("undo")}
             />
           )}
         </div>
-      )}
-
-      {trash.length > 0 && (
-        <section aria-label={t("deletedSection")} className="flex flex-col gap-2">
-          <div className="flex items-baseline gap-2">
-            <h2 className="text-sm font-semibold text-foreground">
-              {t("deletedSection")} ({trash.length})
-            </h2>
-            <span className="text-xs text-muted">{t("deletedHint")}</span>
-          </div>
-          {trash.map((w) => (
-            <div
-              key={w.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface p-3 opacity-[0.85] shadow-sm"
-            >
-              <div className="min-w-0">
-                <span className="text-sm font-medium text-foreground">{w.source_name}</span>
-                <p className="mt-0.5 truncate text-sm text-muted" title={w.query}>
-                  {w.query}
-                </p>
-                {w.deletedAt && (
-                  <p className="mt-0.5 text-xs text-muted">
-                    {t("deletedOn", { date: new Date(w.deletedAt).toLocaleString() })}
-                  </p>
-                )}
-              </div>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy === `restore:${w.id}`}
-                onClick={() => void restore(w.id)}
-                className="shrink-0"
-              >
-                {t("restore")}
-              </Button>
-            </div>
-          ))}
-        </section>
       )}
     </div>
   );

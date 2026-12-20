@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
-import { ApiError, createSearch, deleteGold, getOverview, getProject, goldFromReviews, listGold, GoldArticle, SchemaField } from "@/lib/api";
+import { ApiError, createSearch, deleteGold, errorKey, getOverview, getProject, goldFromReviews, listGold, restoreGold, GoldArticle, SchemaField } from "@/lib/api";
 import { useApiError } from "@/lib/errorMsg";
 import { useAuth } from "@/lib/auth";
 import { isProjectLead, roleFromList } from "@/lib/role";
@@ -13,9 +13,9 @@ import { currentSearch, withSearch } from "@/lib/search";
 import { notifySearchesChanged, storeSearchId, useSearchId, useSearches } from "@/lib/useSearch";
 import { RequireAuth } from "@/components/RequireAuth";
 import { Button } from "@/components/ui/Button";
-import { Modal } from "@/components/ui/Modal";
 import { Field, Input } from "@/components/ui/Field";
 import { Badge, Card } from "@/components/ui/Card";
+import { UndoRow } from "@/components/UndoRow";
 import { Skeleton, ErrorBanner, EmptyState } from "@/components/ui/Feedback";
 
 /** A reference is "relevant" from this score (same threshold as the metrics computation). */
@@ -41,6 +41,7 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: str
 function GoldContent() {
   const t = useTranslations("gold");
   const tc = useTranslations("common");
+  const tt = useTranslations("trash");
   const ts = useTranslations("searches");
   const ta = useTranslations("articles");
   const tp = useTranslations("project");
@@ -64,8 +65,9 @@ function GoldContent() {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null); // "all" or the id of the current row
-  // audit 2026-11-10 P3-14: removing a gold article confirms through the Modal (was window.confirm).
-  const [removeTarget, setRemoveTarget] = useState<GoldArticle | null>(null);
+  // spec 2026-12-20-corbeille §5 : retrait direct (soft delete) + ligne d'undo
+  // animée — le Modal de confirmation est retiré (corbeille 30 j = filet).
+  const [undo, setUndo] = useState<{ id: string; title: string; index: number } | null>(null);
   // audit 2026-11-10 P2-12: page of the list (client-side, 50/page).
   const [page, setPage] = useState(1);
   // caveman-review 2026-11-10: after a delete `page` may exceed the new total — derive the
@@ -100,6 +102,7 @@ function GoldContent() {
     setPrevSearchKey(searchKey);
     setGold(null);
     setPage(1);
+    setUndo(null); // l'undo portait sur la recherche précédente
   }
 
   useEffect(() => {
@@ -150,15 +153,38 @@ function GoldContent() {
   const refresh = (g: GoldArticle) =>
     act(g.id, () => goldFromReviews(projectId, { articleIds: [g.article_id!], refresh: true }, g.search_id ?? undefined));
 
-  const remove = (g: GoldArticle) => {
-    setRemoveTarget(g);
+  /** Retrait direct (soft delete, spec 2026-12-20 R1) : la ligne d'undo prend la
+   * place de la référence ; « Annuler » restaure (R3, conflit R7 → message dédié). */
+  const remove = async (g: GoldArticle) => {
+    const index = (gold ?? []).findIndex((x) => x.id === g.id);
+    setBusy(g.id);
+    setError(null);
+    setNote(null);
+    try {
+      await deleteGold(projectId, g.id);
+      setUndo({ id: g.id, title: g.article_title ?? g.article_id ?? "", index });
+      await load();
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(null);
+    }
   };
 
-  const confirmRemove = () => {
-    if (!removeTarget) return;
-    const g = removeTarget;
-    setRemoveTarget(null);
-    void act(g.id, () => deleteGold(projectId, g.id));
+  const undoRemove = async () => {
+    if (!undo) return;
+    setBusy(undo.id);
+    setError(null);
+    try {
+      await restoreGold(projectId, undo.id);
+      setUndo(null);
+      await load();
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : "";
+      setError(errorKey(detail) ? errText(err) : tt("restoreFailed"));
+    } finally {
+      setBusy(null);
+    }
   };
 
   /** Creates a blind sample (a "blind" search) and opens the re-review. */
@@ -227,6 +253,10 @@ function GoldContent() {
   // Blind sample bounds: the current analysis's lot (no bound until the searches load).
   const blindMax = current?.lot_size ?? undefined;
 
+  // Paginated slice of the list; the undo row is positioned inside it.
+  const start = (safePage - 1) * GOLD_PAGE;
+  const slice = gold.slice(start, safePage * GOLD_PAGE);
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -285,14 +315,26 @@ function GoldContent() {
         </Card>
       )}
 
-      {gold.length === 0 ? (
+      {gold.length === 0 && !undo ? (
         <EmptyState title={t("empty")} hint={t("emptyHint")} />
       ) : (
         <Card>
           <ul className="divide-y divide-border">
             {/* audit 2026-11-10 P2-12: client-side slice (50/page); stats above keep the total. */}
-            {gold.slice((safePage - 1) * GOLD_PAGE, safePage * GOLD_PAGE).map((g) => (
-              <li key={g.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
+            {slice.map((g, i) => (
+              <Fragment key={g.id}>
+                {undo && undo.index - start === i && (
+                  <li className="py-3">
+                    <UndoRow
+                      title={t("deleted")}
+                      detail={undo.title}
+                      busy={busy === undo.id}
+                      onUndo={() => void undoRemove()}
+                      undoLabel={tc("undo")}
+                    />
+                  </li>
+                )}
+                <li className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-foreground">{g.article_title ?? g.article_id}</p>
                   <p className="text-xs text-muted">
@@ -353,13 +395,27 @@ function GoldContent() {
                     </Link>
                   )}
                   {(lead || g.added_by === user?.id) && (
-                    <Button size="sm" variant="danger" disabled={busy === g.id} onClick={() => remove(g)}>
+                    <Button size="sm" variant="danger" disabled={busy === g.id} onClick={() => void remove(g)}>
                       {t("remove")}
                     </Button>
                   )}
                 </div>
-              </li>
+                </li>
+              </Fragment>
             ))}
+            {/* référence retirée hors de la tranche courante (pagination / clamp) :
+                la ligne d'undo ferme la liste */}
+            {undo && undo.index - start >= slice.length && (
+              <li className="py-3">
+                <UndoRow
+                  title={t("deleted")}
+                  detail={undo.title}
+                  busy={busy === undo.id}
+                  onUndo={() => void undoRemove()}
+                  undoLabel={tc("undo")}
+                />
+              </li>
+            )}
           </ul>
         </Card>
       )}
@@ -381,22 +437,6 @@ function GoldContent() {
             {tc("next")}
           </Button>
         </div>
-      )}
-
-      {removeTarget && (
-        <Modal title={t("remove")} onClose={() => setRemoveTarget(null)}>
-          <div className="flex flex-col gap-4">
-            <p className="text-sm text-muted">{t("removeConfirm")}</p>
-            <div className="flex justify-end gap-2">
-              <Button variant="secondary" size="sm" onClick={() => setRemoveTarget(null)}>
-                {tc("cancel")}
-              </Button>
-              <Button variant="danger" size="sm" onClick={() => confirmRemove()}>
-                {t("remove")}
-              </Button>
-            </div>
-          </div>
-        </Modal>
       )}
     </div>
   );

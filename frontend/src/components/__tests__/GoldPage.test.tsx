@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import GoldPage from "@/app/projects/[id]/gold/page";
 import * as api from "@/lib/api";
 import { SearchInfo } from "@/lib/api";
@@ -37,6 +37,7 @@ jest.mock("@/lib/api", () => ({
   listSearches: jest.fn(),
   createSearch: jest.fn(),
   deleteGold: jest.fn(),
+  restoreGold: jest.fn(),
 }));
 
 const mockUseAuth = useAuth as unknown as jest.Mock;
@@ -44,6 +45,7 @@ const listGold = api.listGold as jest.Mock;
 const getProject = api.getProject as jest.Mock;
 const listSearches = api.listSearches as jest.Mock;
 const deleteGold = api.deleteGold as jest.Mock;
+const restoreGold = api.restoreGold as jest.Mock;
 
 const search: SearchInfo = {
   id: "s1",
@@ -277,9 +279,15 @@ describe("gold page — page clamp after delete (caveman-review 2026-11-10)", ()
       added_by: "u1", // removable by the caller
     }));
     let world = items; // the dataset as seen by the page
+    let removed: (typeof items)[number] | undefined;
     listGold.mockImplementation(async () => world);
     deleteGold.mockImplementation(async () => {
+      removed = world[world.length - 1];
       world = world.slice(0, 100); // "Article 101" is gone
+    });
+    restoreGold.mockImplementation(async () => {
+      if (removed) world = [...world, removed];
+      return removed;
     });
     getProject.mockResolvedValue({
       role_in_project: "LEAD",
@@ -301,13 +309,25 @@ describe("gold page — page clamp after delete (caveman-review 2026-11-10)", ()
     fireEvent.click(screen.getByRole("button", { name: "Suivant" }));
     expect(await screen.findByText("Article 101")).toBeInTheDocument();
 
+    // spec 2026-12-20-corbeille R1 : suppression directe (plus de Modal) —
+    // la ligne d'undo prend la place de la référence retirée.
     fireEvent.click(screen.getByRole("button", { name: "Retirer" }));
-    const retirers = await screen.findAllByRole("button", { name: "Retirer" });
-    fireEvent.click(retirers[retirers.length - 1]); // the Modal confirm
     expect(await screen.findByText("2 / 2")).toBeInTheDocument();
     expect(screen.getByText("Article 100")).toBeInTheDocument();
-    expect(screen.queryByText("Article 101")).not.toBeInTheDocument();
     expect(deleteGold).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Suivant" })).toBeDisabled();
+    // la ligne d'undo inline (R10) : titre + détail, hors de la tranche paginée
+    const undoRow = await screen.findByRole("status");
+    expect(undoRow).toHaveTextContent("Référence gold supprimée");
+    expect(undoRow).toHaveTextContent("Article 101");
+    // « Annuler » restaure (R3) : la pagination redevient 3 pages (page courante 3),
+    // « Article 101 » revient dans la liste, la ligne d'undo disparaît.
+    fireEvent.click(within(undoRow).getByRole("button", { name: "Annuler" }));
+    expect(restoreGold).toHaveBeenCalledWith("p1", "g101");
+    // le mock restaure le dataset ; la page le recharge (load) puis re-rend.
+    await waitFor(() => expect(world.length).toBe(101));
+    expect(await screen.findByText("Article 101")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Suivant" })).toBeDisabled();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 });

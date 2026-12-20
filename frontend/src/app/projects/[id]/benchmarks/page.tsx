@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -10,6 +10,8 @@ import {
   listModelsFull,
   cancelBenchmark,
   deleteBenchmark,
+  restoreBenchmark,
+  errorKey,
   pauseBenchmark,
   resumeBenchmark,
   rerunBenchmark,
@@ -30,12 +32,14 @@ import { AgreementPanel } from "@/components/AgreementPanel";
 import { RequireAuth } from "@/components/RequireAuth";
 import { Button } from "@/components/ui/Button";
 import { Skeleton, ErrorBanner, EmptyState } from "@/components/ui/Feedback";
+import { UndoRow } from "@/components/UndoRow";
 import { Modal } from "@/components/ui/Modal";
 
 function BenchmarksContent() {
   const t = useTranslations("benchmarks");
   const tp = useTranslations("project");
   const tc = useTranslations("common");
+  const tt = useTranslations("trash");
   const toError = useApiError();
   const { user } = useAuth();
   const projectId = useParams<{ id: string }>().id;
@@ -87,11 +91,15 @@ function BenchmarksContent() {
     return () => clearInterval(id);
   }, [hasActive, load]);
 
-  // spec clarte-3 R8: stop + delete confirm through the Modal (was window.confirm).
-  const [confirm, setConfirm] = useState<{ kind: "stop" | "delete"; runId: string } | null>(null);
-  const [confirmBusy, setConfirmBusy] = useState(false);
+  // spec 2026-12-20-corbeille §5 : l'ARRÊT confirme encore par la Modal (il stoppe
+  // un travail en cours) ; la SUPPRESSION d'un run terminé est directe (soft
+  // delete) + ligne d'undo animée — le Modal de confirmation est retiré.
+  const [stopTarget, setStopTarget] = useState<string | null>(null);
+  const [stopBusy, setStopBusy] = useState(false);
+  const [undo, setUndo] = useState<{ id: string; index: number; detail?: string } | null>(null);
+  const [delBusy, setDelBusy] = useState(false);
   async function handleStop(runId: string) {
-    setConfirm({ kind: "stop", runId });
+    setStopTarget(runId);
   }
   /** Pause / resume d'un benchmark (spec 2026-12-08-pause-reprise-jobs) : lead
    *  uniquement ; les prédictions déjà calculées sont sautées à la reprise. */
@@ -120,21 +128,56 @@ function BenchmarksContent() {
     }
   }
   async function handleDelete(runId: string) {
-    setConfirm({ kind: "delete", runId });
-  }
-  async function confirmAction() {
-    if (!confirm) return;
-    setConfirmBusy(true);
+    if (delBusy) return;
+    const orderedRuns = [...(runs ?? [])].reverse(); // newest first, comme la liste
+    const index = orderedRuns.findIndex((r) => r.id === runId);
+    if (index < 0) return;
+    const run = orderedRuns[index];
+    setDelBusy(true);
     setError(null);
     try {
-      if (confirm.kind === "stop") await cancelBenchmark(projectId, confirm.runId);
-      else await deleteBenchmark(projectId, confirm.runId);
-      setConfirm(null);
+      await deleteBenchmark(projectId, runId);
+      setUndo({
+        id: runId,
+        index,
+        detail: run.created_at ? new Date(run.created_at).toLocaleString() : undefined,
+      });
       await load();
     } catch (err) {
       setError(toError(err));
     } finally {
-      setConfirmBusy(false);
+      setDelBusy(false);
+    }
+  }
+
+  async function undoDelete() {
+    if (!undo) return;
+    setDelBusy(true);
+    setError(null);
+    try {
+      await restoreBenchmark(projectId, undo.id);
+      setUndo(null);
+      await load();
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : "";
+      setError(errorKey(detail) ? toError(err) : tt("restoreFailed"));
+    } finally {
+      setDelBusy(false);
+    }
+  }
+
+  async function confirmStop() {
+    if (!stopTarget) return;
+    setStopBusy(true);
+    setError(null);
+    try {
+      await cancelBenchmark(projectId, stopTarget);
+      setStopTarget(null);
+      await load();
+    } catch (err) {
+      setError(toError(err));
+    } finally {
+      setStopBusy(false);
     }
   }
 
@@ -228,28 +271,48 @@ function BenchmarksContent() {
         />
       )}
 
-      {ordered.length === 0 ? (
+      {ordered.length === 0 && !undo ? (
         <EmptyState title={t("empty")} hint={t("emptyHint")} />
       ) : (
         <div className="flex flex-col gap-3">
-          {ordered.map((run) => (
-            <BenchmarkRunCard
-              key={run.id}
-              projectId={projectId}
-              run={run}
-              search={currentSearch(searches, run.search_id ?? undefined)}
-              analysisSearchId={searchId}
-              onStop={(id) => void handleStop(id)}
-              onDelete={(id) => void handleDelete(id)}
-              onRerun={(id) => void handleRerun(id)}
-              onRetryErrors={(id) => void handleRetryErrors(id)}
-              isLead={isLead}
-              onPause={(id) => void handlePauseRun(id)}
-              onResume={(id) => void handleResumeRun(id)}
-              pauseBusy={pauseBusy}
-              defaultOpen={run.id === runParam}
-            />
+          {ordered.map((run, i) => (
+            <Fragment key={run.id}>
+              {undo && undo.index === i && (
+                <UndoRow
+                  title={t("deleted")}
+                  detail={undo.detail}
+                  busy={delBusy}
+                  onUndo={() => void undoDelete()}
+                  undoLabel={tc("undo")}
+                />
+              )}
+              <BenchmarkRunCard
+                projectId={projectId}
+                run={run}
+                search={currentSearch(searches, run.search_id ?? undefined)}
+                analysisSearchId={searchId}
+                onStop={(id) => void handleStop(id)}
+                onDelete={(id) => void handleDelete(id)}
+                onRerun={(id) => void handleRerun(id)}
+                onRetryErrors={(id) => void handleRetryErrors(id)}
+                isLead={isLead}
+                onPause={(id) => void handlePauseRun(id)}
+                onResume={(id) => void handleResumeRun(id)}
+                pauseBusy={pauseBusy}
+                defaultOpen={run.id === runParam}
+              />
+            </Fragment>
           ))}
+          {/* run supprimé en fin de liste : la ligne d'undo prend sa place */}
+          {undo && undo.index >= ordered.length && (
+            <UndoRow
+              title={t("deleted")}
+              detail={undo.detail}
+              busy={delBusy}
+              onUndo={() => void undoDelete()}
+              undoLabel={tc("undo")}
+            />
+          )}
         </div>
       )}
 
@@ -304,16 +367,16 @@ function BenchmarksContent() {
           )}
         </section>
       )}
-      {confirm && (
-        <Modal title={confirm.kind === "stop" ? t("stop") : t("delete")} onClose={() => setConfirm(null)}>
+      {stopTarget && (
+        <Modal title={t("stop")} onClose={() => setStopTarget(null)}>
           <div className="flex flex-col gap-4">
-            <p className="text-sm text-muted">{confirm.kind === "stop" ? t("stopConfirm") : t("deleteConfirm")}</p>
+            <p className="text-sm text-muted">{t("stopConfirm")}</p>
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" size="sm" onClick={() => setConfirm(null)}>
+              <Button variant="secondary" size="sm" onClick={() => setStopTarget(null)}>
                 {tc("cancel")}
               </Button>
-              <Button variant="danger" size="sm" loading={confirmBusy} onClick={() => void confirmAction()}>
-                {confirm.kind === "stop" ? t("stop") : t("delete")}
+              <Button variant="danger" size="sm" loading={stopBusy} onClick={() => void confirmStop()}>
+                {t("stop")}
               </Button>
             </div>
           </div>

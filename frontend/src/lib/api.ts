@@ -1063,6 +1063,11 @@ export async function deleteGold(projectId: string, goldId: string): Promise<voi
   await request(`/projects/${projectId}/gold/${goldId}`, { method: "DELETE" });
 }
 
+/** Undo a soft delete (spec 2026-12-20-corbeille R3): 409 ``gold_not_deleted``
+ *  when not in the trash, 409 ``gold_already_active`` over an active twin (R7). */
+export const restoreGold = (projectId: string, goldId: string): Promise<GoldArticle> =>
+  request(`/projects/${projectId}/gold/${goldId}/restore`, { method: "POST" });
+
 // --- Prompts (MODULE 3) -----------------------------------------------------
 
 export async function createPrompt(
@@ -1118,6 +1123,11 @@ export const removeModelShare = (modelId: string, shareId: string): Promise<void
 export async function deleteModel(modelId: string): Promise<void> {
   await request(`/models/${modelId}`, { method: "DELETE" });
 }
+
+/** Undo a soft delete (spec 2026-12-20-corbeille R3): 200 + the model; 409
+ *  ``model_not_deleted`` when not in the trash. Owner/admin only (R5). */
+export const restoreModel = (modelId: string): Promise<ModelInfo> =>
+  request(`/models/${modelId}/restore`, { method: "POST" });
 
 export async function testInstalledModel(modelId: string): Promise<{ ok: boolean; error?: string }> {
   return request(`/models/${modelId}/test`, { method: "POST" });
@@ -1356,6 +1366,11 @@ export const retryBenchmarkErrors = (
 /** Delete a finished benchmark run and its results (LEAD). */
 export const deleteBenchmark = (projectId: string, runId: string): Promise<unknown> =>
   request(`/projects/${projectId}/benchmarks/${runId}`, { method: "DELETE" });
+
+/** Undo a soft delete (spec 2026-12-20-corbeille R3): 409 ``benchmark_not_deleted``
+ *  when the run is not in the trash. */
+export const restoreBenchmark = (projectId: string, runId: string): Promise<BenchmarkRun> =>
+  request(`/projects/${projectId}/benchmarks/${runId}/restore`, { method: "POST" });
 
 /** Latest job of the search; with ``active``, the project's current job (all searches). */
 export async function getInference(
@@ -1899,6 +1914,27 @@ export const listDeletedWatches = async (projectId: string): Promise<Watch[]> =>
 /** Undo a soft delete: the watch is back in the active list; 409 when not in the trash. */
 export const restoreWatch = (projectId: string, watchId: string): Promise<Watch> =>
   request(`/projects/${projectId}/watches/${watchId}/restore`, { method: "POST" });
+
+// --- Trash (corbeille commune, spec 2026-12-20 §3/§4) ------------------------
+
+/** One soft-deleted element of the shared trash (GET /trash): the item carries
+ *  no project_id — project-scoped restores (watches/gold/benchmarks) use the
+ *  host page's project (gap flagged in the run report; the backend contract is
+ *  pinned by test_trash.py). */
+export interface TrashItem {
+  type: "watches" | "models" | "gold" | "benchmarks";
+  id: string;
+  label: string;
+  /** ISO 8601 — null only for rows stamped before the deleted_at column (R12). */
+  deletedAt: string | null;
+  /** Displayed name (full_name or email) — null when the deleter is unknown. */
+  deletedBy: string | null;
+}
+
+/** The shared trash: everything soft-deleted and accessible to the caller (R5),
+ *  most recent first. The search filter is client-side (R6) — no ``?q=``. */
+export const listTrash = async (): Promise<TrashItem[]> =>
+  (await request<{ items: TrashItem[] }>(`/trash`)).items;
 
 export const createWatch = (projectId: string, payload: WatchCreate): Promise<Watch> =>
   request(`/projects/${projectId}/watches`, { method: "POST", body: JSON.stringify(payload) });
