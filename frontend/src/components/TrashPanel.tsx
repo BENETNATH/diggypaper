@@ -73,9 +73,8 @@ function RestoreIcon() {
  * recherche CLIENT-SIDE (R6 — libellé + auteur, sections vides masquées,
  * compteurs resynchronisés, message « aucun résultat »).
  *
- * Le restore projet (veilles/gold/benchmarks) utilise le `projectId` de la page
- * hôte : les items de /trash ne portent pas de project_id (contrat backend
- * pinné par test_trash.py — écart signalé au rapport de run).
+ * Le restore projet (veilles/gold/benchmarks) utilise le `projectId` d'origine
+ * de l'item (projet source) ; un projectId null (legacy) replie sur la page hôte.
  */
 export function TrashPanel({
   projectId,
@@ -125,10 +124,13 @@ export function TrashPanel({
     setBusy(key);
     setError(null);
     try {
+      // Restore cross-projet : le projet d'origine de l'item prime sur la page
+      // hôte ; projectId null (legacy) → repli hôte. Modèles non projetés.
+      const scope = item.projectId ?? projectId;
       if (item.type === "models") await restoreModel(item.id);
-      else if (item.type === "watches") await restoreWatch(projectId, item.id);
-      else if (item.type === "gold") await restoreGold(projectId, item.id);
-      else await restoreBenchmark(projectId, item.id);
+      else if (item.type === "watches") await restoreWatch(scope, item.id);
+      else if (item.type === "gold") await restoreGold(scope, item.id);
+      else await restoreBenchmark(scope, item.id);
       onRestored?.(); // la liste de la page courante se recharge
       setItems(await listTrash()); // le panneau se resynchronise
     } catch (err) {

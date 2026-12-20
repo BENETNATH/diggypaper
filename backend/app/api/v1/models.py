@@ -557,8 +557,8 @@ async def test_installed(model_id: uuid.UUID, db: DbDep, user: UserDep) -> dict:
     as a bonus. The result is a state (200), not an HTTP fault.
     """
     m = await db.get(ModelRegistry, model_id)
-    if m is None:
-        raise HTTPException(status_code=404, detail="model not found")
+    if m is None or m.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="model not found")  # R2 : corbeille invisible
     _require_owner_or_admin(m, user)
     if m.backend_type == "OLLAMA":
         await _require_ollama(db)  # off mode / host + compose base: no call (409)
@@ -656,8 +656,13 @@ class ShareCreate(BaseModel):
 
 async def _owned(db: AsyncSession, model_id: uuid.UUID, user: User) -> ModelRegistry:
     m = await db.get(ModelRegistry, model_id)
-    if m is None or (user.role != UserRole.ADMIN and m.owner_id != user.id):
-        raise HTTPException(status_code=404, detail="model not found")  # pas de fuite d'existence
+    if (
+        m is None
+        or m.deleted_at is not None
+        or (user.role != UserRole.ADMIN and m.owner_id != user.id)
+    ):
+        # R2 : la corbeille est invisible ; 404 partout (pas de fuite d'existence)
+        raise HTTPException(status_code=404, detail="model not found")
     return m
 
 

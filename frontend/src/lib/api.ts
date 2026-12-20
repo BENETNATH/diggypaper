@@ -1917,10 +1917,9 @@ export const restoreWatch = (projectId: string, watchId: string): Promise<Watch>
 
 // --- Trash (corbeille commune, spec 2026-12-20 §3/§4) ------------------------
 
-/** One soft-deleted element of the shared trash (GET /trash): the item carries
- *  no project_id — project-scoped restores (watches/gold/benchmarks) use the
- *  host page's project (gap flagged in the run report; the backend contract is
- *  pinned by test_trash.py). */
+/** One soft-deleted element of the shared trash (GET /trash): project-scoped
+ *  restores (watches/gold/benchmarks) use the item's own projectId (its source
+ *  project); a null projectId falls back to the host page's project. */
 export interface TrashItem {
   type: "watches" | "models" | "gold" | "benchmarks";
   id: string;
@@ -1929,6 +1928,9 @@ export interface TrashItem {
   deletedAt: string | null;
   /** Displayed name (full_name or email) — null when the deleter is unknown. */
   deletedBy: string | null;
+  /** Source project of the item — null for models (their restore is not
+   *  project-scoped) and legacy rows; the host page's project is the fallback. */
+  projectId: string | null;
 }
 
 /** The shared trash: everything soft-deleted and accessible to the caller (R5),

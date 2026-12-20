@@ -1434,6 +1434,61 @@ async def test_patch_deleted_model_404(client, session, admin_user, do_login):
     assert r.status_code == 404
 
 
+async def test_test_installed_deleted_model_404(client, session, admin_user, do_login):
+    """R2 : POST /{id}/test sur un modèle soft-deleted → 404 et AUCUN ping —
+    la garde est avant tout appel service (corbeille invisible)."""
+    from datetime import UTC, datetime
+
+    session.add(
+        ModelRegistry(
+            name="Q-del",
+            backend_type="LLAMA_CPP",
+            model_identifier="q",
+            owner_id=admin_user.id,
+            deleted_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
+    await do_login("admin@lab.fr", "admin-pass-123")
+    seen, handler = _recorder()
+    with _http(handler):
+        r = await client.post(f"/api/v1/models/{await _row_id(session, 'Q-del')}/test")
+    assert r.status_code == 404
+    assert seen == []  # aucun ping vers le service du modèle
+
+
+async def test_shares_routes_deleted_model_404(
+    client, session, admin_user, researcher_user, do_login
+):
+    """R2 : les 3 routes /shares 404 sur un modèle soft-deleted (garde `_owned`).
+    Le partage réel seedé prouve que le DELETE ne mute rien (sans garde : 204)."""
+    from datetime import UTC, datetime
+
+    session.add(
+        ModelRegistry(
+            name="Q",
+            backend_type="LLAMA_CPP",
+            model_identifier="q",
+            owner_id=admin_user.id,
+            deleted_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
+    mid = await _row_id(session, "Q")
+    share = ModelShare(model_id=mid, user_id=researcher_user.id)
+    session.add(share)
+    await session.commit()
+    await do_login("admin@lab.fr", "admin-pass-123")
+    assert (await client.get(f"/api/v1/models/{mid}/shares")).status_code == 404
+    post = await client.post(f"/api/v1/models/{mid}/shares", json={"email": "admin@lab.fr"})
+    assert post.status_code == 404
+    dele = await client.delete(f"/api/v1/models/{mid}/shares/{share.id}")
+    assert dele.status_code == 404
+    # le partage a survécu : la garde 404 avant toute mutation
+    left = (await session.execute(select(ModelShare.id).where(ModelShare.model_id == mid))).all()
+    assert len(left) == 1
+
+
 async def test_usable_models_excludes_soft_deleted(session, admin_user):
     """R8 : usable_models exclut les soft-deleted (comme list_models et total)."""
     from datetime import UTC, datetime

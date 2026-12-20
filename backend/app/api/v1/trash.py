@@ -45,12 +45,16 @@ async def _deleter_names(db: AsyncSession, rows: list) -> dict:
 
 
 def _item(kind: str, row, label: str, names: dict) -> dict:
+    # model_registry n'a pas de project_id → getattr par défaut None : son restore
+    # n'est pas projeté (R5 owner/admin) ; watches/gold/benchmarks portent le leur.
+    pid = getattr(row, "project_id", None)
     return {
         "type": kind,
         "id": str(row.id),
         "label": label,
         "deletedAt": row.deleted_at.isoformat() if row.deleted_at else None,
         "deletedBy": names.get(row.deleted_by),
+        "projectId": str(pid) if pid is not None else None,
     }
 
 

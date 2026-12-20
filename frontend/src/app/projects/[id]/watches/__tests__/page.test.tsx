@@ -214,6 +214,7 @@ describe("watches page", () => {
       label: "PubMed — rat phenotyping",
       deletedAt: "2026-12-20T10:00:00Z",
       deletedBy: "Lead",
+      projectId: "p1",
     };
     await renderWith([], [gone]);
     // replié par défaut : le corps du panneau (hint, filtre, sections) n'est pas monté
@@ -233,6 +234,7 @@ describe("watches page", () => {
       label: "PubMed — rat phenotyping",
       deletedAt: "2026-12-20T10:00:00Z",
       deletedBy: "Lead",
+      projectId: "p1",
     };
     await renderWith([], [gone]);
     fireEvent.click(screen.getByRole("button", { expanded: false, name: /title/ }));

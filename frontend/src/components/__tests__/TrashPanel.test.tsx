@@ -23,6 +23,7 @@ const WATCH: api.TrashItem = {
   label: "PubMed — rat phenotyping",
   deletedAt: "2026-12-20T10:00:00Z",
   deletedBy: "alice",
+  projectId: "p1",
 };
 const MODEL: api.TrashItem = {
   type: "models",
@@ -30,6 +31,7 @@ const MODEL: api.TrashItem = {
   label: "qwen2.5:3b",
   deletedAt: "2026-12-19T09:00:00Z",
   deletedBy: "bob",
+  projectId: null, // modèle — son restore n'est pas projeté
 };
 const GOLD: api.TrashItem = {
   type: "gold",
@@ -37,6 +39,7 @@ const GOLD: api.TrashItem = {
   label: "PMID 1234",
   deletedAt: "2026-12-18T08:00:00Z",
   deletedBy: null, // legacy row (R12) — date only
+  projectId: "p1",
 };
 
 function mockTrash(items: api.TrashItem[]) {
@@ -135,6 +138,22 @@ describe("TrashPanel", () => {
     await waitFor(() =>
       expect(restore as jest.Mock).toHaveBeenCalledWith(...(args as [string]))
     );
+  });
+
+  // Le restore projet suit le projet d'ORIGINE de l'item (cross-projet), jamais
+  // la page hôte ; projectId null (legacy) → repli sur l'hôte.
+  it("restores a watch through its source project, not the host page", async () => {
+    const foreign: api.TrashItem = { ...WATCH, id: "w9", projectId: "p2" };
+    await renderOpen([foreign]); // hôte monté avec « p1 »
+    fireEvent.click(screen.getByRole("button", { name: "restore" }));
+    await waitFor(() => expect(api.restoreWatch).toHaveBeenCalledWith("p2", "w9"));
+  });
+
+  it("falls back to the host project when the item carries no projectId", async () => {
+    const legacy: api.TrashItem = { ...WATCH, id: "w8", projectId: null };
+    await renderOpen([legacy]);
+    fireEvent.click(screen.getByRole("button", { name: "restore" }));
+    await waitFor(() => expect(api.restoreWatch).toHaveBeenCalledWith("p1", "w8"));
   });
 
   it("re-reads the trash when reloadToken changes", async () => {

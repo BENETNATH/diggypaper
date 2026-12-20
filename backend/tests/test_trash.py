@@ -208,9 +208,9 @@ async def test_trash_non_member_sees_nothing(client, session, admin_user, do_log
 
 
 async def test_trash_item_shape_labels_and_sort(client, session, researcher_user, do_login):
-    """§3/R5 : forme {type,id,label,deletedAt,deletedBy} ; deletedAt décroissant ;
+    """§3/R5 : forme {type,id,label,deletedAt,deletedBy,projectId} ; deletedAt décroissant ;
     libellés par type (veille « source — query », gold titre, benchmark « n variantes ·
-    date ») ; deletedBy = full_name or email."""
+    date ») ; deletedBy = full_name or email ; projectId = projet d'origine."""
     from app.sources import source_name
 
     researcher_user.full_name = "Alice Lead"
@@ -231,7 +231,8 @@ async def test_trash_item_shape_labels_and_sort(client, session, researcher_user
     items = (await client.get("/api/v1/trash")).json()["items"]
     assert [i["id"] for i in items] == [ids["gold"], ids["benchmarks"], ids["watches"]]
     for i in items:
-        assert set(i) == {"type", "id", "label", "deletedAt", "deletedBy"}
+        assert set(i) == {"type", "id", "label", "deletedAt", "deletedBy", "projectId"}
+        assert i["projectId"] == str(p.id)  # le projet d'origine de l'item
         assert i["deletedAt"] and i["deletedBy"] == "Alice Lead"
     by_type = {i["type"]: i for i in items}
     assert set(by_type) == {"watches", "gold", "benchmarks"}
@@ -273,6 +274,7 @@ async def test_trash_models_owner_and_admin_only(
     items = (await client.get("/api/v1/trash")).json()["items"]
     assert [i["id"] for i in items] == [str(mid)]
     assert items[0]["type"] == "models" and items[0]["label"] == "Ext"
+    assert items[0]["projectId"] is None  # model_registry n'a pas de projet (restore non projeté)
     await do_login("admin@lab.fr", "admin-pass-123")
     assert str(mid) in {i["id"] for i in (await client.get("/api/v1/trash")).json()["items"]}
 
