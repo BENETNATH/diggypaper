@@ -62,6 +62,12 @@ celery_app.conf.update(
         },
         # Corpus watch: one pass per day (spec 2026-11-07-veille-automatisee).
         "watch": {"task": "diggypaper.watch", "schedule": crontab(minute=0, hour=3)},
+        # Watch trash: hard-delete the watches deleted for more than 30 days
+        # (spec 2026-12-20-veille-suppression-annulable §3).
+        "purge_deleted_watches": {
+            "task": "diggypaper.purge_deleted_watches",
+            "schedule": crontab(minute=0, hour=4),
+        },
         # Watchdog: auto-resume borné des jobs FAILED sur erreurs transitoires
         # + e-mail plafond au lanceur (spec 2026-12-18-inference-resilience-gateway §2).
         "inference_watchdog": {

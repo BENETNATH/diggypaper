@@ -1868,6 +1868,8 @@ export interface Watch {
   status: "ACTIVE" | "PAUSED";
   created_by: string | null;
   created_at: string | null;
+  /** ISO 8601 — set only by the trash listing (GET /watches/deleted, spec 2026-12-20). */
+  deletedAt?: string | null;
 }
 
 export interface WatchCreate {
@@ -1889,6 +1891,14 @@ export interface WatchUpdate {
 
 export const listWatches = async (projectId: string): Promise<Watch[]> =>
   (await request<{ items: Watch[] }>(`/projects/${projectId}/watches`)).items;
+
+/** The trash (spec 2026-12-20): soft-deleted watches, most recent first, + deletedAt. */
+export const listDeletedWatches = async (projectId: string): Promise<Watch[]> =>
+  (await request<{ items: Watch[] }>(`/projects/${projectId}/watches/deleted`)).items;
+
+/** Undo a soft delete: the watch is back in the active list; 409 when not in the trash. */
+export const restoreWatch = (projectId: string, watchId: string): Promise<Watch> =>
+  request(`/projects/${projectId}/watches/${watchId}/restore`, { method: "POST" });
 
 export const createWatch = (projectId: string, payload: WatchCreate): Promise<Watch> =>
   request(`/projects/${projectId}/watches`, { method: "POST", body: JSON.stringify(payload) });

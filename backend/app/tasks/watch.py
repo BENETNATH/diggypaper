@@ -17,10 +17,10 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.celery_app import celery_app
@@ -740,7 +740,7 @@ async def _run_all(session_factory=None) -> dict:
                 (
                     await session.execute(
                         select(Watch.id)
-                        .where(Watch.status == WatchStatus.ACTIVE)
+                        .where(Watch.status == WatchStatus.ACTIVE, Watch.deleted_at.is_(None))
                         .order_by(Watch.id)
                     )
                 )
@@ -753,7 +753,7 @@ async def _run_all(session_factory=None) -> dict:
             try:
                 async with sf() as session:
                     w = await session.get(Watch, wid)
-                    if w is None or w.status != WatchStatus.ACTIVE:
+                    if w is None or w.status != WatchStatus.ACTIVE or w.deleted_at is not None:
                         continue  # deleted / paused meanwhile
                     await run_watch_pass(session, w)
                 summary["watches"] += 1
@@ -773,4 +773,44 @@ def watch_task() -> dict:
     pass never overlaps itself (Celery beat behavior)."""
     result = asyncio.run(_run_all())
     logger.info("watch beat: %s", result)
+    return result
+
+
+# --- Trash purge (spec 2026-12-20-veille-suppression-annulable §3) --------------
+
+#: Retention: a soft-deleted watch is hard-deleted after this many days (R5).
+WATCH_RETENTION_DAYS = 30
+
+
+async def purge_deleted(session: AsyncSession, now: datetime | None = None) -> int:
+    """Hard-delete the trash watches past the retention. No incoming FK on
+    ``watches`` (models.py) → a direct delete, no order to respect."""
+    now = now or datetime.now(UTC)
+    cutoff = now - timedelta(days=WATCH_RETENTION_DAYS)
+    r = await session.execute(
+        delete(Watch).where(Watch.deleted_at.is_not(None), Watch.deleted_at < cutoff)
+    )
+    await session.commit()
+    return r.rowcount or 0
+
+
+async def _run_purge(session_factory=None) -> dict:
+    engine = None
+    sf = session_factory or _session_factory_override
+    if sf is None:
+        engine, sf = _make_session_factory()
+    try:
+        async with sf() as session:
+            return {"purged": await purge_deleted(session)}
+    finally:
+        if engine is not None:
+            await engine.dispose()
+
+
+@celery_app.task(name="diggypaper.purge_deleted_watches")
+def purge_deleted_watches_task() -> dict:
+    """Celery beat (daily): hard-delete the watches deleted for more than
+    WATCH_RETENTION_DAYS (the trash is the undo's safety net, not a permanent store)."""
+    result = asyncio.run(_run_purge())
+    logger.info("watch purge: %s", result)
     return result

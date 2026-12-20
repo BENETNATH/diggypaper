@@ -5,6 +5,7 @@ launcher; the import unit (_insert_article) is exercised for real.
 """
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import delete, select
@@ -370,6 +371,232 @@ async def test_delete_watch_204_and_404(client, watch_project):
     ).json()["id"]
     assert (await client.delete(f"/api/v1/projects/{project.id}/watches/{wid}")).status_code == 204
     assert (await client.delete(f"/api/v1/projects/{project.id}/watches/{wid}")).status_code == 404
+
+
+# --- Soft delete + corbeille (spec 2026-12-20-veille-suppression-annulable) ---
+
+
+async def _make_watch_api(client, project, search, query="q") -> str:
+    """Create a watch through the API, returns its id."""
+    return (
+        await client.post(
+            f"/api/v1/projects/{project.id}/watches",
+            json={"source": "pubmed", "query": query, "search_id": str(search.id)},
+        )
+    ).json()["id"]
+
+
+async def test_delete_watch_is_soft(client, session, watch_project):
+    """R1: DELETE stamps deleted_at; the row stays in the DB (30-day trash)."""
+    project, search, _ = watch_project
+    wid = await _make_watch_api(client, project, search)
+    assert (await client.delete(f"/api/v1/projects/{project.id}/watches/{wid}")).status_code == 204
+    w = await session.get(Watch, uuid.UUID(wid))
+    assert w is not None and w.deleted_at is not None
+
+
+async def test_list_active_excludes_deleted(client, watch_project):
+    """R2: the active list never carries soft-deleted watches."""
+    project, search, _ = watch_project
+    keep = await _make_watch_api(client, project, search, query="keep")
+    gone = await _make_watch_api(client, project, search, query="gone")
+    await client.delete(f"/api/v1/projects/{project.id}/watches/{gone}")
+    items = (await client.get(f"/api/v1/projects/{project.id}/watches")).json()["items"]
+    assert [i["id"] for i in items] == [keep]
+
+
+async def test_list_deleted_sorted_desc_with_deletedAt(client, session, watch_project):
+    """R4: the trash lists the deleted watches, deleted_at DESC, + deletedAt (ISO 8601),
+    same shape as the active list."""
+    project, search, _ = watch_project
+    old = await _make_watch_api(client, project, search, query="old")
+    new = await _make_watch_api(client, project, search, query="new")
+    await client.delete(f"/api/v1/projects/{project.id}/watches/{old}")
+    # backdate "old": delete timestamps tie in the test DB, the DESC order must be deterministic
+    w = await session.get(Watch, uuid.UUID(old))
+    w.deleted_at = datetime.now(UTC) - timedelta(days=1)
+    await session.commit()
+    await client.delete(f"/api/v1/projects/{project.id}/watches/{new}")
+    r = await client.get(f"/api/v1/projects/{project.id}/watches/deleted")
+    assert r.status_code == 200, r.text
+    items = r.json()["items"]
+    assert [i["id"] for i in items] == [new, old]
+    assert items[0]["deletedAt"]  # ISO 8601
+    assert items[0]["query"] == "new"  # même shape que la liste active
+    # the trash is out of the active list
+    active = (await client.get(f"/api/v1/projects/{project.id}/watches")).json()["items"]
+    assert active == []
+
+
+async def test_restore_watch(client, session, watch_project):
+    """R3: restore → 200 + the full watch, back in the active list; an ACTIVE watch → 409."""
+    project, search, _ = watch_project
+    wid = await _make_watch_api(client, project, search)
+    await client.delete(f"/api/v1/projects/{project.id}/watches/{wid}")
+    r = await client.post(f"/api/v1/projects/{project.id}/watches/{wid}/restore")
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == wid
+    w = (await session.execute(select(Watch).where(Watch.id == uuid.UUID(wid)))).scalars().one()
+    assert w.deleted_at is None
+    items = (await client.get(f"/api/v1/projects/{project.id}/watches")).json()["items"]
+    assert [i["id"] for i in items] == [wid]
+    r = await client.post(f"/api/v1/projects/{project.id}/watches/{wid}/restore")
+    assert r.status_code == 409
+    # absent watch → 404 (R3 disambiguation, same detail as _get_watch)
+    r = await client.post(f"/api/v1/projects/{project.id}/watches/{uuid.uuid4()}/restore")
+    assert r.status_code == 404
+    assert r.json()["detail"] == "watch not found"
+
+
+async def test_restore_is_a_single_conditional_update(client, session, watch_project):
+    """R3 atomicity (persona QA 2026-12-20): the restore must be ONE conditional
+    UPDATE (WHERE deleted_at IS NOT NULL), not a read-check-write — the DB
+    serializes concurrent restores, so exactly one sees rowcount 1 (200) and the
+    other 0 (409), never 2×200. True concurrency is not reproducible on the test
+    infra (the client fixture shares a single session; two gathered restores stay
+    serialized and green even with the bug), so the SQL guard — the only thing
+    that makes the race impossible — is asserted here instead."""
+    from sqlalchemy import event
+
+    project, search, _ = watch_project
+    wid = await _make_watch_api(client, project, search)
+    await client.delete(f"/api/v1/projects/{project.id}/watches/{wid}")
+
+    statements = []
+
+    @event.listens_for(session.bind.sync_engine, "before_cursor_execute")
+    def _rec(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    r = await client.post(f"/api/v1/projects/{project.id}/watches/{wid}/restore")
+    assert r.status_code == 200, r.text
+
+    updates = [s for s in statements if "watches" in s and s.lstrip().upper().startswith("UPDATE")]
+    assert len(updates) == 1, f"restore = un seul UPDATE conditionnel, vu : {updates}"
+    assert "deleted_at IS NOT NULL" in updates[0], (
+        f"UPDATE non conditionnel — race double-restore R3 : {updates[0]}"
+    )
+
+
+async def test_deleted_and_restore_permissions(client, session, watch_project, do_login):
+    """Permissions unchanged (R1/R3/R4): a member reads the trash (like the active
+    list), only LEAD/ADMIN deletes and restores."""
+    from app.core.security import hash_password
+
+    project, search, _ = watch_project
+    wid = await _make_watch_api(client, project, search)
+    u = User(
+        email="annotator@lab.fr",
+        hashed_password=hash_password("annotator-pass-123"),
+        role=UserRole.RESEARCHER,
+    )
+    session.add(u)
+    await session.commit()
+    session.add(
+        ProjectMember(
+            project_id=project.id, user_id=u.id, role_in_project=ProjectMemberRole.ANNOTATOR
+        )
+    )
+    await session.commit()
+    # the lead deletes, the annotator (member) reads the trash…
+    await client.delete(f"/api/v1/projects/{project.id}/watches/{wid}")
+    await do_login("annotator@lab.fr", "annotator-pass-123", consent=True)
+    assert (await client.get(f"/api/v1/projects/{project.id}/watches/deleted")).status_code == 200
+    # …but cannot restore (same 403 as every other lead-only write)
+    assert (
+        await client.post(f"/api/v1/projects/{project.id}/watches/{wid}/restore")
+    ).status_code == 403
+
+
+async def test_run_all_ignores_deleted_watches(engine, session, watch_project, monkeypatch):
+    """R2: the beat pass skips soft-deleted watches — no more surveillance, no alert."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.tasks.watch import _run_all
+
+    project, search, _ = watch_project
+    live, gone = _watch(project, search, query="live"), _watch(project, search, query="gone")
+    session.add_all([live, gone])
+    await session.commit()
+    gone.deleted_at = datetime.now(UTC)
+    await session.commit()
+    ran = []
+
+    async def fake_pass(db, w):
+        ran.append(w.id)
+
+    monkeypatch.setattr("app.tasks.watch.run_watch_pass", fake_pass)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    assert await _run_all(factory) == {"watches": 1, "errors": 0}
+    assert ran == [live.id]
+
+
+async def test_purge_only_past_retention(session, watch_project):
+    """R5: the purge hard-deletes ONLY the watches deleted more than 30 days ago."""
+    from app.tasks.watch import WATCH_RETENTION_DAYS, purge_deleted
+
+    project, search, _ = watch_project
+    now = datetime.now(UTC)
+    stale = _watch(project, search, query="stale")
+    stale.deleted_at = now - timedelta(days=WATCH_RETENTION_DAYS + 1)
+    recent = _watch(project, search, query="recent")
+    recent.deleted_at = now - timedelta(days=1)
+    active = _watch(project, search, query="active")
+    session.add_all([stale, recent, active])
+    await session.commit()
+    assert await purge_deleted(session, now=now) == 1
+    left = {w.query for w in (await session.execute(select(Watch))).scalars()}
+    assert left == {"recent", "active"}
+
+
+def test_purge_beat_entry_is_daily():
+    """The purge runs on its own daily beat entry (spec §3, ex. crontab hour=4)."""
+    from celery.schedules import crontab
+
+    from app.celery_app import celery_app
+
+    entry = celery_app.conf.beat_schedule["purge_deleted_watches"]
+    assert entry["task"] == "diggypaper.purge_deleted_watches"
+    assert isinstance(entry["schedule"], crontab)
+
+
+def test_migration_0050_watch_deleted_at(monkeypatch):
+    """0050 (down 0049) : colonne ``deleted_at`` nullable sur ``watches``, sans
+    server_default (R7 — les watches existantes restent actives, pas de backfill).
+    Fake-op : forme des appels seulement."""
+    import importlib.util
+    from pathlib import Path
+
+    versions = Path(__file__).resolve().parents[1] / "alembic" / "versions"
+    found = sorted(versions.glob("0050_*.py"))
+    assert len(found) == 1, "migration 0050 attendue"
+    spec = importlib.util.spec_from_file_location("migration_0050", found[0])
+    assert spec is not None  # fichier trouvé plus haut
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.revision == "0050" and mod.down_revision == "0049"
+
+    calls = []
+
+    class Op:
+        def add_column(self, table, column):
+            calls.append(("add_column", table, column))
+
+        def drop_column(self, table, name):
+            calls.append(("drop_column", table, name))
+
+    monkeypatch.setattr(mod, "op", Op())
+    mod.upgrade()
+    assert len(calls) == 1
+    added = calls[0]
+    assert added[0] == "add_column" and added[1] == "watches"
+    col = added[2]
+    assert col.name == "deleted_at" and col.nullable is True
+    assert col.server_default is None  # R7 : pas de backfill
+    calls.clear()
+    mod.downgrade()
+    assert calls == [("drop_column", "watches", "deleted_at")]
 
 
 # --- Criteria validation (spec 2026-11-08-criteres-veille) -------------------

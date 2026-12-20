@@ -1013,6 +1013,10 @@ class Watch(Base):
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # Soft delete (spec 2026-12-20-veille-suppression-annulable): DELETE stamps this,
+    # the trash keeps the row 30 days, the daily beat hard-deletes it past retention.
+    # Nullable without server_default — existing watches stay active, no backfill (R7).
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     project: Mapped["Project"] = relationship(back_populates="watches")
     search: Mapped["Search"] = relationship(back_populates="watches")

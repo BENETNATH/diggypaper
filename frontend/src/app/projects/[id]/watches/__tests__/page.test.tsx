@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import * as api from "@/lib/api";
 import WatchesPage from "../page";
 
@@ -19,9 +19,11 @@ jest.mock("@/lib/auth", () => ({
 jest.mock("@/lib/api", () => ({
   ...jest.requireActual("@/lib/api"),
   listWatches: jest.fn(),
+  listDeletedWatches: jest.fn(),
   createWatch: jest.fn(),
   updateWatch: jest.fn(),
   deleteWatch: jest.fn(),
+  restoreWatch: jest.fn(),
   runWatch: jest.fn(),
   listSearches: jest.fn(),
 }));
@@ -77,15 +79,17 @@ const WATCH: api.Watch = {
 beforeEach(() => {
   (api.listSearches as jest.Mock).mockReset().mockResolvedValue([SEARCH]);
   (api.listWatches as jest.Mock).mockReset();
+  (api.listDeletedWatches as jest.Mock).mockReset().mockResolvedValue([]);
   (api.createWatch as jest.Mock).mockReset().mockResolvedValue(WATCH);
   (api.updateWatch as jest.Mock).mockReset().mockResolvedValue(WATCH);
   (api.deleteWatch as jest.Mock).mockReset().mockResolvedValue(undefined);
+  (api.restoreWatch as jest.Mock).mockReset().mockResolvedValue(WATCH);
   (api.runWatch as jest.Mock).mockReset().mockResolvedValue(WATCH);
-  window.confirm = jest.fn(() => true);
 });
 
-async function renderWith(watches: api.Watch[]) {
+async function renderWith(watches: api.Watch[], deleted: api.Watch[] = []) {
   (api.listWatches as jest.Mock).mockResolvedValue(watches);
+  (api.listDeletedWatches as jest.Mock).mockResolvedValue(deleted);
   render(<WatchesPage />);
   await screen.findByRole("heading", { name: "title" });
 }
@@ -144,14 +148,91 @@ describe("watches page", () => {
     );
   });
 
-  it("deletes a watch after confirmation (design-system Modal, audit 2026-11-10 P3-14)", async () => {
+  // spec 2026-12-20-veille-suppression-annulable: le Modal de confirmation est retiré —
+  // la suppression s'exécute immédiatement, l'undo est une ligne inline dans la liste.
+  it("deletes a watch immediately — no confirmation dialog", async () => {
     await renderWith([WATCH]);
     fireEvent.click(screen.getByRole("button", { name: "delete" }));
-    // The confirmation moved to a Modal: the confirm button lives inside the dialog.
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "delete" }));
     await waitFor(() => expect(api.deleteWatch).toHaveBeenCalledWith("p1", "w1"));
-    expect(window.confirm).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("shows the inline undo row at the deleted watch's position — persistent, no timer", async () => {
+    const other: api.Watch = { ...WATCH, id: "w2", query: "other query" };
+    await renderWith([WATCH, other]);
+    fireEvent.click(screen.getAllByRole("button", { name: "delete" })[0]);
+    const row = await screen.findByRole("status");
+    expect(row).toHaveTextContent("deleteSuccess");
+    expect(row).toHaveTextContent("PubMed");
+    expect(row).toHaveTextContent("rat phenotyping");
+    // la ligne prend la place de la carte supprimée : AVANT la carte restante
+    const remaining = screen.getByText("other query");
+    expect(row.compareDocumentPosition(remaining) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // R6 : pas de compte à rebours — aucun élément timer, la ligne reste
+    expect(screen.queryByRole("timer")).not.toBeInTheDocument();
+  });
+
+  it("undo restores the watch and reloads the list", async () => {
+    await renderWith([WATCH]);
+    fireEvent.click(screen.getByRole("button", { name: "delete" }));
+    const undo = await screen.findByRole("button", { name: "undo" });
+    fireEvent.click(undo);
+    await waitFor(() => expect(api.restoreWatch).toHaveBeenCalledWith("p1", "w1"));
+    // mount + delete + undo : la liste est rechargée
+    await waitFor(() => expect(api.listWatches).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+  });
+
+  it("a second delete replaces the single undo slot (R6)", async () => {
+    const other: api.Watch = { ...WATCH, id: "w2", query: "second query" };
+    (api.listWatches as jest.Mock)
+      .mockResolvedValueOnce([WATCH, other])
+      .mockResolvedValueOnce([other])
+      .mockResolvedValueOnce([]);
+    render(<WatchesPage />);
+    await screen.findByRole("heading", { name: "title" });
+    fireEvent.click(screen.getAllByRole("button", { name: "delete" })[0]);
+    const first = await screen.findByRole("status");
+    expect(first).toHaveTextContent("rat phenotyping");
+    // attendre que la liste se réduise à la carte restante avant le deuxième delete
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "delete" })).toHaveLength(1)
+    );
+    fireEvent.click(screen.getByRole("button", { name: "delete" }));
+    // la ligne est le même slot : son CONTENU passe à la deuxième veille (R6)
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("second query"));
+    expect(screen.getAllByRole("status")).toHaveLength(1); // un seul slot
+    expect(screen.getByRole("status")).not.toHaveTextContent("rat phenotyping");
+  });
+
+  it("renders the trash section with the deleted watches and restores on demand", async () => {
+    const gone: api.Watch = { ...WATCH, id: "w9", deletedAt: "2026-12-20T10:00:00Z" };
+    await renderWith([], [gone]);
+    expect(screen.getByRole("heading", { name: /deletedSection/ })).toBeInTheDocument();
+    expect(screen.getByText("deletedHint")).toBeInTheDocument();
+    expect(screen.getByText("rat phenotyping")).toBeInTheDocument();
+    expect(screen.getByText("deletedOn")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "restore" }));
+    await waitFor(() => expect(api.restoreWatch).toHaveBeenCalledWith("p1", "w9"));
+  });
+
+  it("hides the trash section when nothing is deleted", async () => {
+    await renderWith([]);
+    expect(screen.queryByRole("heading", { name: /deletedSection/ })).not.toBeInTheDocument();
+  });
+
+  it("active card offers run, pause and delete as icon buttons (accessible names)", async () => {
+    await renderWith([WATCH]);
+    expect(screen.getByRole("button", { name: "runNow" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "pause" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "delete" })).toBeInTheDocument();
+  });
+
+  it("paused card offers resume + delete only (mockup v3.1: no runNow on PAUSED)", async () => {
+    await renderWith([{ ...WATCH, status: "PAUSED" }]);
+    expect(screen.queryByRole("button", { name: "runNow" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "resume" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "delete" })).toBeInTheDocument();
   });
 });
 

@@ -7,12 +7,12 @@ articles (``origin="watch"``) enter the project and follow the existing review f
 """
 
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db
@@ -107,8 +107,10 @@ class WatchUpdate(BaseModel):
 
 
 async def _get_watch(db: AsyncSession, project: Project, watch_id: uuid.UUID) -> Watch:
+    """Active watches only (spec 2026-12-20 R2): a soft-deleted watch 404s here,
+    so PATCH / DELETE / run never touch the trash."""
     w = await db.get(Watch, watch_id)
-    if w is None or w.project_id != project.id:
+    if w is None or w.project_id != project.id or w.deleted_at is not None:
         raise HTTPException(status_code=404, detail="watch not found")
     return w
 
@@ -144,7 +146,7 @@ async def list_watches(project_id: uuid.UUID, db: DbDep, user: UserDep) -> dict:
         (
             await db.execute(
                 select(Watch)
-                .where(Watch.project_id == project.id)
+                .where(Watch.project_id == project.id, Watch.deleted_at.is_(None))
                 .order_by(Watch.created_at, Watch.id)
             )
         )
@@ -152,6 +154,30 @@ async def list_watches(project_id: uuid.UUID, db: DbDep, user: UserDep) -> dict:
         .all()
     )
     return {"items": [await _full(db, w) for w in rows]}
+
+
+@router.get("/{project_id}/watches/deleted")
+async def list_deleted_watches(project_id: uuid.UUID, db: DbDep, user: UserDep) -> dict:
+    """The trash (spec 2026-12-20 R4): soft-deleted watches, most recent first,
+    same shape as the active list + ``deletedAt`` (ISO 8601)."""
+    project = await _require_project_member(db, project_id, user)
+    rows = (
+        (
+            await db.execute(
+                select(Watch)
+                .where(Watch.project_id == project.id, Watch.deleted_at.is_not(None))
+                .order_by(Watch.deleted_at.desc(), Watch.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    items = []
+    for w in rows:
+        item = await _full(db, w)
+        item["deletedAt"] = w.deleted_at.isoformat() if w.deleted_at else None
+        items.append(item)
+    return {"items": items}
 
 
 @router.post("/{project_id}/watches", status_code=201)
@@ -228,11 +254,49 @@ async def update_watch(
 async def delete_watch(
     project_id: uuid.UUID, watch_id: uuid.UUID, db: DbDep, user: UserDep
 ) -> None:
+    """Soft delete (spec 2026-12-20 R1): stamps ``deleted_at``, the row stays for
+    the 30-day trash — the inline undo and the restore endpoint bring it back."""
     project = await _require_project_member(db, project_id, user)
     await _require_lead_or_admin(db, project_id, user)
     w = await _get_watch(db, project, watch_id)
-    await db.delete(w)
+    w.deleted_at = datetime.now(UTC)
     await db.commit()
+
+
+@router.post("/{project_id}/watches/{watch_id}/restore")
+async def restore_watch(
+    project_id: uuid.UUID, watch_id: uuid.UUID, db: DbDep, user: UserDep
+) -> dict:
+    """Undo a soft delete (spec 2026-12-20 R3): 200 + the full watch; 409 when
+    the watch is not in the trash. Not ``_get_watch`` — it filters the trash out.
+
+    Atomic (persona QA 2026-12-20, double-restore race): ONE conditional UPDATE —
+    the DB serializes concurrent restores, so exactly one request sees rowcount 1
+    (200) and the other 0 (409). The read-check-write it replaces let two
+    concurrent restores both pass the ``deleted_at is None`` test → 2×200.
+    """
+    project = await _require_project_member(db, project_id, user)
+    await _require_lead_or_admin(db, project_id, user)
+    res = await db.execute(
+        update(Watch)
+        .where(
+            Watch.id == watch_id,
+            Watch.project_id == project.id,
+            Watch.deleted_at.is_not(None),
+        )
+        .values(deleted_at=None)
+    )
+    if res.rowcount == 0:
+        # nothing matched: disambiguate for the client — absent / another
+        # project → 404, already active → 409.
+        w = await db.get(Watch, watch_id)
+        if w is None or w.project_id != project.id:
+            raise HTTPException(status_code=404, detail="watch not found")
+        raise HTTPException(status_code=409, detail="watch_not_deleted")
+    await db.commit()
+    w = await db.get(Watch, watch_id)
+    await db.refresh(w)
+    return await _full(db, w)
 
 
 @router.post(

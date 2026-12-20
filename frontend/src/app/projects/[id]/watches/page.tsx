@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import {
@@ -8,7 +8,10 @@ import {
   WatchCriterion,
   createWatch,
   deleteWatch,
+  errorKey,
+  listDeletedWatches,
   listWatches,
+  restoreWatch,
   runWatch,
   updateWatch,
 } from "@/lib/api";
@@ -19,7 +22,6 @@ import { RequireAuth } from "@/components/RequireAuth";
 import { Button } from "@/components/ui/Button";
 import { EmptyState, ErrorBanner, Skeleton } from "@/components/ui/Feedback";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/Field";
-import { Modal } from "@/components/ui/Modal";
 import CriteriaBuilder from "./CriteriaBuilder";
 
 const SOURCES = [
@@ -62,6 +64,136 @@ function LastPass({ watch }: { watch: Watch }) {
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+/* Boutons-icônes des actions secondaires (spec 2026-12-20 §5, maquette v2/v3.1) —
+   norme app existante (ProjectCard.tsx poubelle, CopyButton.tsx) : svg 16 viewBox 24,
+   stroke currentColor 2 round, aria-hidden ; bouton aria-label + title = clé i18n ;
+   cible 32 px desktop / 44 px tactile (convention Button sm) ; ring focus global. */
+
+function IconAction({
+  label,
+  onClick,
+  disabled,
+  danger,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  danger?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      disabled={disabled}
+      className={`flex h-11 w-11 items-center justify-center rounded-lg text-muted transition-colors duration-fast ease-out disabled:cursor-not-allowed disabled:opacity-50 sm:h-8 sm:w-8 ${
+        danger
+          ? "hover:bg-danger/10 hover:text-danger"
+          : "hover:bg-surface-muted hover:text-foreground"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Poubelle : reprise telle quelle de ProjectCard.tsx. */
+function TrashIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M3 6h18" />
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+      <line x1="10" y1="11" x2="10" y2="17" />
+      <line x1="14" y1="11" x2="14" y2="17" />
+    </svg>
+  );
+}
+
+/** Play : « Lancer une passe » et « Reprendre » (convention lecteur — maquette v3.1). */
+function PlayIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M7 4.5 19 12 7 19.5z" />
+    </svg>
+  );
+}
+
+/** Pause : deux barres. */
+function PauseIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <rect x="7" y="5" width="3.5" height="14" rx="1" />
+      <rect x="13.5" y="5" width="3.5" height="14" rx="1" />
+    </svg>
+  );
+}
+
+/** Ligne d'annulation inline (spec 2026-12-20 R6) : dans la liste, au droit de la
+ * veille supprimée — pas de toast viewport (Feedback.tsx inchangé) ; persistante sans
+ * timer, slot unique ; role=status (annonce SR polie). */
+function UndoRow({
+  target,
+  busy,
+  onUndo,
+}: {
+  target: { sourceName: string; query: string };
+  busy: boolean;
+  onUndo: () => void;
+}) {
+  const t = useTranslations("watches");
+  return (
+    <div
+      role="status"
+      className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-muted p-3"
+    >
+      <p className="min-w-0 truncate text-sm" title={`${target.sourceName} – ${target.query}`}>
+        <span className="font-medium text-foreground">{t("deleteSuccess")}</span>
+        <span className="text-muted">
+          {" · "}
+          {target.sourceName} – {target.query}
+        </span>
+      </p>
+      <Button size="sm" loading={busy} onClick={onUndo} className="shrink-0">
+        {t("undo")}
+      </Button>
     </div>
   );
 }
@@ -116,26 +248,35 @@ function WatchCard({
             )
           )}
         </div>
+        {/* Maquette v3.1 : carte EN PAUSE = Reprendre + Supprimer seuls (deux triangles
+            identiques sur la même carte = ambiguïté) ; carte active : les trois formes
+            distinctes. Changement d'affichage frontend seul — l'endpoint runNow backend
+            reste tel quel. */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={busy === `run:${watch.id}`}
-            onClick={() => onRun(watch.id)}
-          >
-            {t("runNow")}
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={busy === `pause:${watch.id}`}
+          {active && (
+            <IconAction
+              label={t("runNow")}
+              disabled={busy === `run:${watch.id}`}
+              onClick={() => onRun(watch.id)}
+            >
+              <PlayIcon />
+            </IconAction>
+          )}
+          <IconAction
+            label={active ? t("pause") : t("resume")}
+            disabled={busy === `pause:${watch.id}`}
             onClick={() => onToggle(watch.id)}
           >
-            {active ? t("pause") : t("resume")}
-          </Button>
-          <Button size="sm" variant="danger" onClick={() => onDelete(watch.id)}>
-            {t("delete")}
-          </Button>
+            {active ? <PauseIcon /> : <PlayIcon />}
+          </IconAction>
+          <IconAction
+            danger
+            label={t("delete")}
+            disabled={busy === `del:${watch.id}`}
+            onClick={() => onDelete(watch.id)}
+          >
+            <TrashIcon />
+          </IconAction>
         </div>
       </div>
       <div className="mt-2 grid gap-3 md:grid-cols-2">
@@ -285,22 +426,30 @@ function WatchForm({
 
 function WatchesContent() {
   const t = useTranslations("watches");
-  const tc = useTranslations("common");
   const toError = useApiError();
   const projectId = useParams<{ id: string }>().id;
   const searchId = useSearchId(projectId);
   const { searches } = useSearches(projectId, searchId);
   const [watches, setWatches] = useState<Watch[] | null>(null);
+  const [deleted, setDeleted] = useState<Watch[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
-  // audit 2026-11-10 P3-14: deleting a watch confirms through the Modal (was window.confirm).
-  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  // Soft delete (spec 2026-12-20) : la suppression s'exécute immédiatement — un seul
+  // slot d'annulation inline (R6 : pas de timer, la corbeille fait le filet) remplace
+  // le Modal de confirmation (audit 2026-11-10 P3-14 surpassé par la convention).
+  const [undo, setUndo] = useState<{
+    id: string;
+    sourceName: string;
+    query: string;
+    index: number;
+  } | null>(null);
 
   const load = useCallback(() => {
-    return listWatches(projectId)
-      .then((ws) => {
+    return Promise.all([listWatches(projectId), listDeletedWatches(projectId)])
+      .then(([ws, ds]) => {
         setWatches(ws);
+        setDeleted(ds);
         setError(null);
       })
       .catch((e) => setError(toError(e)));
@@ -340,19 +489,44 @@ function WatchesContent() {
     }
   }
 
-  function handleDelete(id: string) {
-    setDeleteTarget(id);
+  /** Échec delete/restore : le détail API connu garde sa traduction (toError), sinon
+   * le message dédié (spec §6) — le banner existant n'est jamais silencieux (R6). */
+  function failMessage(err: unknown, fallback: string): string {
+    const detail = err instanceof Error ? err.message : "";
+    return errorKey(detail) ? toError(err) : fallback;
   }
-  async function confirmDelete() {
-    if (!deleteTarget) return;
-    setBusy(`pause:${deleteTarget}`);
+
+  async function handleDelete(id: string) {
+    const list = watches ?? [];
+    const index = list.findIndex((w) => w.id === id);
+    if (index < 0) return;
+    const target = list[index];
+    setBusy(`del:${id}`);
     setError(null);
     try {
-      await deleteWatch(projectId, deleteTarget);
-      setDeleteTarget(null); // close the modal first; a reload failure must not leave a dead row
+      await deleteWatch(projectId, id);
+      // la ligne prend la place de la carte supprimée et reste jusqu'à Annuler
+      // ou au rechargement de page (R6 — la corbeille fait foi).
+      setUndo({ id, sourceName: target.source_name, query: target.query, index });
       await load();
     } catch (err) {
-      setError(toError(err));
+      setError(failMessage(err, t("deleteFailed")));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Annulation de la ligne inline et « Restaurer » de la corbeille : la même action. */
+  async function restore(id: string) {
+    setBusy(`restore:${id}`);
+    setError(null);
+    try {
+      await restoreWatch(projectId, id);
+      // la réapparition de la veille est le feedback de succès (R6 — pas de message superflu)
+      setUndo((u) => (u?.id === id ? null : u));
+      await load();
+    } catch (err) {
+      setError(failMessage(err, t("restoreFailed")));
     } finally {
       setBusy(null);
     }
@@ -360,6 +534,7 @@ function WatchesContent() {
 
   if (error && !watches) return <ErrorBanner message={error} onRetry={() => void load()} />;
   if (!watches || !searches) return <Skeleton rows={3} />;
+  const trash = deleted ?? [];
 
   return (
     <div className="flex flex-col gap-4">
@@ -385,42 +560,75 @@ function WatchesContent() {
         />
       )}
 
-      {watches.length === 0 ? (
+      {watches.length === 0 && !undo ? (
         <EmptyState title={t("empty")} hint={t("emptyHint")} />
       ) : (
         <div className="flex flex-col gap-3">
-          {watches.map((w) => (
-            <WatchCard
-              key={w.id}
-              watch={w}
-              busy={busy}
-              onToggle={(id) => void handleToggle(id)}
-              onRun={(id) => void handleRun(id)}
-              onDelete={(id) => void handleDelete(id)}
-            />
+          {watches.map((w, i) => (
+            <Fragment key={w.id}>
+              {undo?.index === i && (
+                <UndoRow
+                  target={undo}
+                  busy={busy === `restore:${undo.id}`}
+                  onUndo={() => void restore(undo.id)}
+                />
+              )}
+              <WatchCard
+                watch={w}
+                busy={busy}
+                onToggle={(id) => void handleToggle(id)}
+                onRun={(id) => void handleRun(id)}
+                onDelete={(id) => void handleDelete(id)}
+              />
+            </Fragment>
           ))}
+          {/* veille supprimée en fin de liste : la ligne prend sa place après les cartes */}
+          {undo && undo.index >= watches.length && (
+            <UndoRow
+              target={undo}
+              busy={busy === `restore:${undo.id}`}
+              onUndo={() => void restore(undo.id)}
+            />
+          )}
         </div>
       )}
 
-      {deleteTarget && (
-        <Modal title={t("delete")} onClose={() => setDeleteTarget(null)}>
-          <div className="flex flex-col gap-4">
-            <p className="text-sm text-muted">{t("deleteConfirm")}</p>
-            <div className="flex justify-end gap-2">
-              <Button variant="secondary" size="sm" onClick={() => setDeleteTarget(null)}>
-                {tc("cancel")}
-              </Button>
+      {trash.length > 0 && (
+        <section aria-label={t("deletedSection")} className="flex flex-col gap-2">
+          <div className="flex items-baseline gap-2">
+            <h2 className="text-sm font-semibold text-foreground">
+              {t("deletedSection")} ({trash.length})
+            </h2>
+            <span className="text-xs text-muted">{t("deletedHint")}</span>
+          </div>
+          {trash.map((w) => (
+            <div
+              key={w.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface p-3 opacity-[0.85] shadow-sm"
+            >
+              <div className="min-w-0">
+                <span className="text-sm font-medium text-foreground">{w.source_name}</span>
+                <p className="mt-0.5 truncate text-sm text-muted" title={w.query}>
+                  {w.query}
+                </p>
+                {w.deletedAt && (
+                  <p className="mt-0.5 text-xs text-muted">
+                    {t("deletedOn", { date: new Date(w.deletedAt).toLocaleString() })}
+                  </p>
+                )}
+              </div>
               <Button
-                variant="danger"
                 size="sm"
-                loading={busy !== null}
-                onClick={() => void confirmDelete()}
+                variant="secondary"
+                disabled={busy === `restore:${w.id}`}
+                onClick={() => void restore(w.id)}
+                className="shrink-0"
               >
-                {t("delete")}
+                {t("restore")}
               </Button>
             </div>
-          </div>
-        </Modal>
+          ))}
+        </section>
       )}
     </div>
   );
