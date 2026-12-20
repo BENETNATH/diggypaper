@@ -12,8 +12,9 @@ jest.mock("next-intl", () => {
 });
 jest.mock("next/link", () => ({
   __esModule: true,
-  default: ({ href, children }: { href: string; children?: React.ReactNode }) =>
-    React.createElement("a", { href }, children),
+  // transmet les props ARIA (aria-label/title) — le lien icône profil s'en sert
+  default: ({ href, children, ...rest }: { href: string; children?: React.ReactNode }) =>
+    React.createElement("a", { href, ...rest }, children),
 }));
 jest.mock("@/lib/auth", () => ({ useAuth: jest.fn() }));
 jest.mock("@/lib/api", () => ({
@@ -92,5 +93,30 @@ describe("TopBar — icône corbeille (spec 2026-12-20-corbeille §9)", () => {
     expect(icon).toHaveAttribute("aria-expanded", "true");
     fireEvent.mouseDown(document.body);
     expect(icon).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+describe("TopBar — lien icône profil (spec 2026-12-20-corbeille §9ter)", () => {
+  beforeEach(() => {
+    (api.listTrash as jest.Mock).mockReset().mockResolvedValue([]);
+    mockUseAuth.mockReset();
+    mockUseAuth.mockReturnValue({ user: USER, loading: false, logout: jest.fn() });
+  });
+
+  it("links to /profile with the nav.profile label and shows no user name", () => {
+    render(<TopBar />);
+    // mock useTranslations : la clé « profile » (namespace nav) rend telle quelle
+    const link = screen.getByRole("link", { name: "profile" });
+    expect(link).toHaveAttribute("href", "/profile");
+    expect(link).toHaveAttribute("title", "profile");
+    expect(screen.queryByText(USER.full_name)).not.toBeInTheDocument();
+  });
+
+  it("keeps the logout button calling logout", () => {
+    const logout = jest.fn();
+    mockUseAuth.mockReturnValue({ user: USER, loading: false, logout });
+    render(<TopBar />);
+    fireEvent.click(screen.getByRole("button", { name: "logout" }));
+    expect(logout).toHaveBeenCalledTimes(1);
   });
 });

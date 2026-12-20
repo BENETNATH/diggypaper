@@ -174,7 +174,7 @@ export function TrashPanel() {
   }
 
   // Badge + label dynamiques : le compteur suit le visible (R6), le badge est
-  // caché à 0 (§9). Clés plates : iconEmpty / iconCount_one / iconCount_other.
+  // caché à 0 (§9). Clé plate iconCount (pluriel ICU imbriqué, cf. §9bis) + iconEmpty.
   const count = visible.length;
   const label = count === 0 ? t("iconEmpty") : t("iconCount", { count });
 

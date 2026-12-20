@@ -46,8 +46,16 @@ export function TopBar() {
           <LanguageSwitcher />
           {user ? (
             <>
-              <Link href="/profile" className="text-muted hover:text-primary">
-                {user.full_name || user.email}
+              <Link
+                href="/profile"
+                aria-label={t("profile")}
+                title={t("profile")}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors duration-fast ease-out hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="7" r="4" />
+                  <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+                </svg>
               </Link>
               <button onClick={logout} className="text-muted hover:text-danger">
                 {t("logout")}
