@@ -1,8 +1,10 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import * as api from "@/lib/api";
 import { TrashPanel } from "@/components/TrashPanel";
+import { TRASH_EVENT_NAME, TrashChange, notifyTrashChanged } from "@/lib/trashEvents";
 
 // i18n keys returned as-is: the tests do not depend on the message files.
+// Le label dynamique de l'icône vaut donc "iconEmpty" (0) / "iconCount" (> 0).
 jest.mock("next-intl", () => {
   const t = (key: string) => key;
   return { useLocale: () => "fr", useTranslations: () => t };
@@ -50,24 +52,50 @@ function mockTrash(items: api.TrashItem[]) {
   (api.restoreBenchmark as jest.Mock).mockReset().mockResolvedValue({});
 }
 
+/** Le bouton-icône de la navbar (nom accessible = label dynamique iconEmpty /
+ *  iconCount — le mock next-intl renvoie la clé ; unique : les boutons Restaurer
+ *  portent le nom « restore »). Fonctionne fermé ET ouvert. */
+function iconButton() {
+  return screen.getByRole("button", { name: /icon/ });
+}
+
+/** Ouvre le déroulé ancré (clic sur l'icône) et attend le corps du panneau. */
 async function renderOpen(items: api.TrashItem[]) {
   mockTrash(items);
-  render(<TrashPanel projectId="p1" />);
-  // R11 : replié par défaut — badge = nombre d'éléments accessibles (asynchrone)
-  const toggle = screen.getByRole("button", { expanded: false, name: /title/ });
-  await waitFor(() => expect(toggle).toHaveTextContent(String(items.length)));
-  fireEvent.click(toggle);
+  render(<TrashPanel />);
+  // badge = nombre d'éléments accessibles (asynchrone) ; label → iconCount
+  await waitFor(() => expect(iconButton()).toHaveAttribute("aria-label", "iconCount"));
+  fireEvent.click(iconButton());
   await screen.findByText("hint");
 }
 
-describe("TrashPanel", () => {
+describe("TrashPanel — déroulé navbar (spec 2026-12-20-corbeille §9)", () => {
   it("is collapsed by default with the accessible count as badge", async () => {
     mockTrash([WATCH, MODEL, GOLD]);
-    render(<TrashPanel projectId="p1" />);
-    const toggle = screen.getByRole("button", { expanded: false, name: /title/ });
+    render(<TrashPanel />);
+    const toggle = iconButton();
     expect(toggle).toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-expanded", "false"); // R11 : replié
     expect(screen.queryByText("hint")).not.toBeInTheDocument();
     await waitFor(() => expect(toggle).toHaveTextContent("3"));
+  });
+
+  // §9 : badge caché si 0 — le label bascule sur la clé « vide ».
+  it("hides the badge when the trash is empty", async () => {
+    mockTrash([]);
+    render(<TrashPanel />);
+    const toggle = iconButton();
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-label", "iconEmpty"));
+    expect(toggle).toHaveTextContent("");
+  });
+
+  it("shows the empty message when the trash has nothing", async () => {
+    mockTrash([]);
+    render(<TrashPanel />);
+    fireEvent.click(iconButton());
+    // « empty » n'existe que dans le déroulé ici (plus de panneau page hôte)
+    const menu = screen.getByRole("region", { name: "title" });
+    expect(await within(menu).findByText("empty")).toBeInTheDocument();
   });
 
   it("shows a section per non-empty type only, with its own counter", async () => {
@@ -100,7 +128,7 @@ describe("TrashPanel", () => {
   it("filters on label and deletedBy, case-insensitive, and resyncs the counters", async () => {
     const other: api.TrashItem = { ...WATCH, id: "w2", label: "Europe PMC — bats", deletedBy: "zoe" };
     await renderOpen([WATCH, MODEL, other]);
-    const toggle = screen.getByRole("button", { name: /title/ });
+    const toggle = iconButton();
     expect(toggle).toHaveTextContent("3");
     const input = screen.getByRole("searchbox", { name: "searchLabel" });
     fireEvent.change(input, { target: { value: "ALICE" } });
@@ -125,6 +153,8 @@ describe("TrashPanel", () => {
     });
     expect(await screen.findByText("noResult")).toBeInTheDocument();
     expect(screen.queryByText("PubMed — rat phenotyping")).not.toBeInTheDocument();
+    // la recherche reste saisissable pour effacer le filtre (maquette §9)
+    expect(screen.getByRole("searchbox", { name: "searchLabel" })).toBeInTheDocument();
   });
 
   // R3 : chaque type de la corbeille appelle son endpoint de restauration.
@@ -140,38 +170,78 @@ describe("TrashPanel", () => {
     );
   });
 
-  // Le restore projet suit le projet d'ORIGINE de l'item (cross-projet), jamais
-  // la page hôte ; projectId null (legacy) → repli sur l'hôte.
-  it("restores a watch through its source project, not the host page", async () => {
+  // §9 : le restore projet suit le projet d'ORIGINE de l'item (cross-projet) ;
+  // le repli page hôte a disparu — plus de prop projectId au composant.
+  it("restores a watch through its source project", async () => {
     const foreign: api.TrashItem = { ...WATCH, id: "w9", projectId: "p2" };
-    await renderOpen([foreign]); // hôte monté avec « p1 »
+    await renderOpen([foreign]);
     fireEvent.click(screen.getByRole("button", { name: "restore" }));
     await waitFor(() => expect(api.restoreWatch).toHaveBeenCalledWith("p2", "w9"));
   });
 
-  it("falls back to the host project when the item carries no projectId", async () => {
+  // §9 : projectId null sur un item projeté (cas théorique legacy) → l'erreur
+  // existante restoreFailed, sans appel (remplace l'ancien repli hôte).
+  it("refuses a project-scoped restore without projectId — restoreFailed, no call", async () => {
     const legacy: api.TrashItem = { ...WATCH, id: "w8", projectId: null };
     await renderOpen([legacy]);
     fireEvent.click(screen.getByRole("button", { name: "restore" }));
-    await waitFor(() => expect(api.restoreWatch).toHaveBeenCalledWith("p1", "w8"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("restoreFailed");
+    expect(api.restoreWatch).not.toHaveBeenCalled();
   });
 
-  it("re-reads the trash when reloadToken changes", async () => {
+  // §9 : plus de reloadToken hôte — un changement de corbeille annoncé par une
+  // page (suppression / annulation) fait relire le menu (badge + items).
+  it("re-reads the trash when a page announces a trash change", async () => {
     mockTrash([WATCH]);
-    const { rerender } = render(<TrashPanel projectId="p1" reloadToken={0} />);
+    render(<TrashPanel />);
     await waitFor(() => expect(api.listTrash).toHaveBeenCalledTimes(1));
-    rerender(<TrashPanel projectId="p1" reloadToken={1} />);
+    notifyTrashChanged({ type: "watches", source: "page" });
     await waitFor(() => expect(api.listTrash).toHaveBeenCalledTimes(2));
   });
 
-  it("calls onRestored after a successful restore (host page reloads)", async () => {
+  // §9 : après un restore depuis le menu, l'événement window remplace l'ancien
+  // onRestored — la page courante se resynchronise, et le menu se relit aussi.
+  it("announces a navbar restore (source navbar) and re-reads the trash", async () => {
     mockTrash([MODEL]);
-    const onRestored = jest.fn();
-    render(<TrashPanel projectId="p1" onRestored={onRestored} />);
-    fireEvent.click(screen.getByRole("button", { expanded: false, name: /title/ }));
+    const seen: TrashChange[] = [];
+    const on = (e: Event) => seen.push((e as CustomEvent<TrashChange>).detail);
+    window.addEventListener(TRASH_EVENT_NAME, on);
+    render(<TrashPanel />);
+    fireEvent.click(iconButton());
     await screen.findByText("hint");
     fireEvent.click(screen.getByRole("button", { name: "restore" }));
     await waitFor(() => expect(api.restoreModel).toHaveBeenCalledWith("m1"));
-    await waitFor(() => expect(onRestored).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(seen).toEqual([{ type: "models", source: "navbar" }])
+    );
+    // le menu se resynchronise via son propre écouteur de l'événement
+    await waitFor(() => expect(api.listTrash).toHaveBeenCalledTimes(2));
+    window.removeEventListener(TRASH_EVENT_NAME, on);
+  });
+
+  // §9 : ouverture → focus recherche ; Échap / clic extérieur → fermeture +
+  // focus rendu au bouton.
+  it("focuses the search on open, closes on Escape and returns focus to the icon", async () => {
+    await renderOpen([WATCH]);
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(iconButton()).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("hint")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(iconButton());
+  });
+
+  it("closes on an outside click (mousedown — house pattern Menu.tsx)", async () => {
+    await renderOpen([WATCH]);
+    fireEvent.mouseDown(document.body);
+    expect(iconButton()).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("hint")).not.toBeInTheDocument();
+  });
+
+  // un clic dans le déroulé (filtre, restauration) ne ferme pas
+  it("stays open when clicking inside the dropdown", async () => {
+    await renderOpen([WATCH]);
+    fireEvent.mouseDown(screen.getByRole("searchbox"));
+    expect(iconButton()).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("hint")).toBeInTheDocument();
   });
 });

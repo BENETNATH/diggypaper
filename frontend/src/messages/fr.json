@@ -782,7 +782,10 @@
     "sectionGold": "Gold standard",
     "sectionBenchmarks": "Benchmarks",
     "deletedBy": "Supprimé par",
-    "restoreFailed": "Restauration impossible"
+    "restoreFailed": "Restauration impossible",
+    "iconEmpty": "Corbeille – vide",
+    "iconCount_one": "Corbeille – {count} élément",
+    "iconCount_other": "Corbeille – {count} éléments"
   },
   "inference": {
     "prefilterShort": "Pré-filtre",

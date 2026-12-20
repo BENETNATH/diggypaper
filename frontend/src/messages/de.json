@@ -782,7 +782,10 @@
     "sectionGold": "Goldstandard",
     "sectionBenchmarks": "Benchmarks",
     "deletedBy": "Gelöscht von",
-    "restoreFailed": "Wiederherstellung fehlgeschlagen"
+    "restoreFailed": "Wiederherstellung fehlgeschlagen",
+    "iconEmpty": "Papierkorb – leer",
+    "iconCount_one": "Papierkorb – {count} Element",
+    "iconCount_other": "Papierkorb – {count} Elemente"
   },
   "inference": {
     "prefilterShort": "Vorfilter",

@@ -33,6 +33,7 @@ import { RequireAuth } from "@/components/RequireAuth";
 import { Button } from "@/components/ui/Button";
 import { Skeleton, ErrorBanner, EmptyState } from "@/components/ui/Feedback";
 import { UndoRow } from "@/components/UndoRow";
+import { notifyTrashChanged } from "@/lib/trashEvents";
 import { Modal } from "@/components/ui/Modal";
 
 function BenchmarksContent() {
@@ -142,6 +143,8 @@ function BenchmarksContent() {
         index,
         detail: run.created_at ? new Date(run.created_at).toLocaleString() : undefined,
       });
+      // le badge du menu corbeille de la navbar se resynchronise (spec §9)
+      notifyTrashChanged({ type: "benchmarks", source: "page" });
       await load();
     } catch (err) {
       setError(toError(err));
@@ -157,6 +160,7 @@ function BenchmarksContent() {
     try {
       await restoreBenchmark(projectId, undo.id);
       setUndo(null);
+      notifyTrashChanged({ type: "benchmarks", source: "page" });
       await load();
     } catch (err) {
       const detail = err instanceof Error ? err.message : "";

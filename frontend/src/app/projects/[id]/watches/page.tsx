@@ -21,8 +21,8 @@ import { RequireAuth } from "@/components/RequireAuth";
 import { Button } from "@/components/ui/Button";
 import { EmptyState, ErrorBanner, Skeleton } from "@/components/ui/Feedback";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/Field";
-import { TrashPanel } from "@/components/TrashPanel";
 import { UndoRow } from "@/components/UndoRow";
+import { notifyTrashChanged, useTrashChanged } from "@/lib/trashEvents";
 import CriteriaBuilder from "./CriteriaBuilder";
 
 const SOURCES = [
@@ -415,9 +415,6 @@ function WatchesContent() {
     query: string;
     index: number;
   } | null>(null);
-  // Le panneau Corbeille (commun, spec §4) se resynchronise après chaque
-  // suppression / restauration de la page.
-  const [trashTick, setTrashTick] = useState(0);
 
   const load = useCallback(() => {
     return listWatches(projectId)
@@ -431,6 +428,13 @@ function WatchesContent() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // spec 2026-12-20-corbeille §9 : plus de reloadToken hôte — quand le menu
+  // corbeille de la navbar restaure une veille, la liste de cette page se recharge.
+  useTrashChanged(
+    (c) => c.source === "navbar" && c.type === "watches",
+    () => void load()
+  );
 
   const defSearch = currentSearch(searches ?? [], searchId)?.id ?? searches?.[0]?.id;
 
@@ -481,7 +485,8 @@ function WatchesContent() {
       // la ligne prend la place de la carte supprimée et reste jusqu'à Annuler
       // ou au rechargement de page (R6 — la corbeille fait foi).
       setUndo({ id, sourceName: target.source_name, query: target.query, index });
-      setTrashTick((n) => n + 1);
+      // le badge du menu corbeille de la navbar se resynchronise (§9)
+      notifyTrashChanged({ type: "watches", source: "page" });
       await load();
     } catch (err) {
       setError(failMessage(err, t("deleteFailed")));
@@ -498,7 +503,7 @@ function WatchesContent() {
       await restoreWatch(projectId, id);
       // la réapparition de la veille est le feedback de succès (R6 — pas de message superflu)
       setUndo((u) => (u?.id === id ? null : u));
-      setTrashTick((n) => n + 1);
+      notifyTrashChanged({ type: "watches", source: "page" });
       await load();
     } catch (err) {
       setError(failMessage(err, t("restoreFailed")));
@@ -520,13 +525,8 @@ function WatchesContent() {
         <Button onClick={() => setShowForm((v) => !v)}>{t("new")}</Button>
       </div>
 
-      {/* Corbeille commune (spec 2026-12-20 §4) : remplace la section corbeille
-          inline per-projet — le GET /trash global la substitue. */}
-      <TrashPanel
-        projectId={projectId}
-        reloadToken={trashTick}
-        onRestored={() => void load()}
-      />
+      {/* La corbeille commune vit désormais dans le TopBar (spec §9, run 4) :
+          plus de panneau en tête de page — le déroulé navbar fait foi. */}
 
       {error && <ErrorBanner message={error} />}
 

@@ -1,5 +1,6 @@
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import * as api from "@/lib/api";
+import { TRASH_EVENT_NAME, TrashChange, notifyTrashChanged } from "@/lib/trashEvents";
 import WatchesPage from "../page";
 
 // i18n keys returned as-is: the tests do not depend on the message files.
@@ -19,7 +20,6 @@ jest.mock("@/lib/auth", () => ({
 jest.mock("@/lib/api", () => ({
   ...jest.requireActual("@/lib/api"),
   listWatches: jest.fn(),
-  listTrash: jest.fn(),
   createWatch: jest.fn(),
   updateWatch: jest.fn(),
   deleteWatch: jest.fn(),
@@ -79,7 +79,6 @@ const WATCH: api.Watch = {
 beforeEach(() => {
   (api.listSearches as jest.Mock).mockReset().mockResolvedValue([SEARCH]);
   (api.listWatches as jest.Mock).mockReset();
-  (api.listTrash as jest.Mock).mockReset().mockResolvedValue([]);
   (api.createWatch as jest.Mock).mockReset().mockResolvedValue(WATCH);
   (api.updateWatch as jest.Mock).mockReset().mockResolvedValue(WATCH);
   (api.deleteWatch as jest.Mock).mockReset().mockResolvedValue(undefined);
@@ -87,9 +86,8 @@ beforeEach(() => {
   (api.runWatch as jest.Mock).mockReset().mockResolvedValue(WATCH);
 });
 
-async function renderWith(watches: api.Watch[], trash: api.TrashItem[] = []) {
+async function renderWith(watches: api.Watch[]) {
   (api.listWatches as jest.Mock).mockResolvedValue(watches);
-  (api.listTrash as jest.Mock).mockResolvedValue(trash);
   render(<WatchesPage />);
   await screen.findByRole("heading", { name: "title" });
 }
@@ -205,57 +203,44 @@ describe("watches page", () => {
     expect(screen.getByRole("status")).not.toHaveTextContent("rat phenotyping");
   });
 
-  // spec 2026-12-20-corbeille §4/§R11 : le panneau Corbeille est GLOBAL (GET /trash),
-  // replié par défaut, badge = nombre d'éléments visibles.
-  it("renders the global trash panel collapsed with the accessible count, and opens on click", async () => {
-    const gone: api.TrashItem = {
-      type: "watches",
-      id: "w9",
-      label: "PubMed — rat phenotyping",
-      deletedAt: "2026-12-20T10:00:00Z",
-      deletedBy: "Lead",
-      projectId: "p1",
-    };
-    await renderWith([], [gone]);
-    // replié par défaut : le corps du panneau (hint, filtre, sections) n'est pas monté
+  // spec 2026-12-20-corbeille §9 (run 4) : le panneau Corbeille quitte la tête de
+  // page — il vit dans le TopBar (déroulé ancré sous l'icône). Les trois tests
+  // d'alors (panneau replié en page, « Supprimé par X · date », message vide)
+  // encodaient l'emplacement supprimé : leur couverture vit dans
+  // TrashPanel.test.tsx ; le contrat de la page est celui de l'événement window.
+  it("no longer hosts the trash panel (moved to the navbar, §9)", async () => {
+    await renderWith([WATCH]);
     expect(screen.queryByText("hint")).not.toBeInTheDocument();
-    const toggle = screen.getByRole("button", { expanded: false, name: /title/ });
-    // badge = count — le GET /trash du panneau résout après le mount
-    await waitFor(() => expect(toggle).toHaveTextContent("1"));
-    fireEvent.click(toggle);
-    expect(await screen.findByText("hint")).toBeInTheDocument();
-    expect(screen.getByText("sectionWatches")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "title" })).not.toBeInTheDocument();
   });
 
-  it("lists trash items with « Supprimé par X · date » and restores on demand", async () => {
-    const gone: api.TrashItem = {
-      type: "watches",
-      id: "w9",
-      label: "PubMed — rat phenotyping",
-      deletedAt: "2026-12-20T10:00:00Z",
-      deletedBy: "Lead",
-      projectId: "p1",
-    };
-    await renderWith([], [gone]);
-    fireEvent.click(screen.getByRole("button", { expanded: false, name: /title/ }));
-    await screen.findByText("hint");
-    expect(screen.getByText("PubMed — rat phenotyping")).toBeInTheDocument();
-    // la méta-ligne porte « Supprimé par Lead · date » (texte fragmenté en spans)
-    const meta = screen.getByText(/deletedBy/);
-    expect(meta).toHaveTextContent("Lead");
-    expect(meta).toHaveTextContent(
-      new Date("2026-12-20T10:00:00Z").toLocaleString()
+  it("reloads the list when a watch is restored from the navbar trash menu", async () => {
+    await renderWith([WATCH]);
+    await waitFor(() => expect(api.listWatches).toHaveBeenCalledTimes(1));
+    notifyTrashChanged({ type: "watches", source: "navbar" });
+    await waitFor(() => expect(api.listWatches).toHaveBeenCalledTimes(2));
+  });
+
+  it("ignores navbar restores of other entity types", async () => {
+    await renderWith([WATCH]);
+    await waitFor(() => expect(api.listWatches).toHaveBeenCalledTimes(1));
+    notifyTrashChanged({ type: "models", source: "navbar" });
+    await new Promise((r) => setTimeout(r, 0)); // laisser passer une éventuelle relecture
+    expect(api.listWatches).toHaveBeenCalledTimes(1);
+  });
+
+  // la suppression de la page annonce le changement : le badge du menu navbar
+  // se resynchronise (remplace l'ancien reloadToken hôte).
+  it("announces a deletion to the navbar trash menu (badge resync)", async () => {
+    await renderWith([WATCH]);
+    const seen: TrashChange[] = [];
+    const on = (e: Event) => seen.push((e as CustomEvent<TrashChange>).detail);
+    window.addEventListener(TRASH_EVENT_NAME, on);
+    fireEvent.click(screen.getByRole("button", { name: "delete" }));
+    await waitFor(() =>
+      expect(seen).toEqual([{ type: "watches", source: "page" }])
     );
-    fireEvent.click(screen.getByRole("button", { name: "restore" }));
-    await waitFor(() => expect(api.restoreWatch).toHaveBeenCalledWith("p1", "w9"));
-  });
-
-  it("shows the empty message when the trash has nothing", async () => {
-    await renderWith([]);
-    fireEvent.click(screen.getByRole("button", { expanded: false, name: /title/ }));
-    // « empty » existe aussi dans l'EmptyState de la page : on scope sur le panneau
-    const panel = screen.getByRole("region", { name: /title/ });
-    expect(await within(panel).findByText("empty")).toBeInTheDocument();
+    window.removeEventListener(TRASH_EVENT_NAME, on);
   });
 
   it("active card offers run, pause and delete as icon buttons (accessible names)", async () => {

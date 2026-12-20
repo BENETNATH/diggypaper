@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Field";
 import { Badge, Card } from "@/components/ui/Card";
 import { UndoRow } from "@/components/UndoRow";
+import { notifyTrashChanged } from "@/lib/trashEvents";
 import { Skeleton, ErrorBanner, EmptyState } from "@/components/ui/Feedback";
 
 /** A reference is "relevant" from this score (same threshold as the metrics computation). */
@@ -163,6 +164,8 @@ function GoldContent() {
     try {
       await deleteGold(projectId, g.id);
       setUndo({ id: g.id, title: g.article_title ?? g.article_id ?? "", index });
+      // le badge du menu corbeille de la navbar se resynchronise (spec §9)
+      notifyTrashChanged({ type: "gold", source: "page" });
       await load();
     } catch (err) {
       setError(errText(err));
@@ -178,6 +181,7 @@ function GoldContent() {
     try {
       await restoreGold(projectId, undo.id);
       setUndo(null);
+      notifyTrashChanged({ type: "gold", source: "page" });
       await load();
     } catch (err) {
       const detail = err instanceof Error ? err.message : "";

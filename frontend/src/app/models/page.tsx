@@ -29,6 +29,7 @@ import { Field, Input } from "@/components/ui/Field";
 import { Card, Badge } from "@/components/ui/Card";
 import { UndoRow } from "@/components/UndoRow";
 import { modelErrorMessage } from "@/lib/modelError";
+import { notifyTrashChanged } from "@/lib/trashEvents";
 import { ErrorBanner, EmptyState, Skeleton, ProgressBar } from "@/components/ui/Feedback";
 
 type Pull = PullState & { name?: string };
@@ -126,6 +127,8 @@ function ModelsContent() {
     try {
       await deleteModel(m.id);
       setUndo({ id: m.id, name: m.name, index });
+      // le badge du menu corbeille de la navbar se resynchronise (spec §9)
+      notifyTrashChanged({ type: "models", source: "page" });
       await load();
     } catch (e) {
       setError(e instanceof Error ? modelErrorMessage(e.message, t) : "error");
@@ -141,6 +144,7 @@ function ModelsContent() {
     try {
       await restoreModel(undo.id);
       setUndo(null);
+      notifyTrashChanged({ type: "models", source: "page" });
       await load();
     } catch (e) {
       const detail = e instanceof Error ? e.message : "";

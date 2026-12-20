@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useAuth } from "@/lib/auth";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
+import { TrashPanel } from "@/components/TrashPanel";
 import { useTranslations } from "next-intl";
 
 /** Top navigation bar (desktop). */
@@ -39,6 +40,9 @@ export function TopBar() {
           </nav>
         </div>
         <div className="flex items-center gap-3 text-sm">
+          {/* Corbeille commune (spec 2026-12-20 §9) : icône + badge + déroulé
+              ancré, à gauche du LanguageSwitcher ; connecté uniquement. */}
+          {user && <TrashPanel />}
           <LanguageSwitcher />
           {user ? (
             <>

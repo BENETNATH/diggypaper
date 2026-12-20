@@ -782,7 +782,10 @@
     "sectionGold": "Gold standard",
     "sectionBenchmarks": "Benchmarks",
     "deletedBy": "Deleted by",
-    "restoreFailed": "Could not restore"
+    "restoreFailed": "Could not restore",
+    "iconEmpty": "Trash – empty",
+    "iconCount_one": "Trash – {count} item",
+    "iconCount_other": "Trash – {count} items"
   },
   "inference": {
     "prefilterShort": "Pre-filter",

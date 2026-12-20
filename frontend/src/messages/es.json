@@ -782,7 +782,10 @@
     "sectionGold": "Gold standard",
     "sectionBenchmarks": "Benchmarks",
     "deletedBy": "Eliminado por",
-    "restoreFailed": "No se pudo restaurar"
+    "restoreFailed": "No se pudo restaurar",
+    "iconEmpty": "Papelera – vacía",
+    "iconCount_one": "Papelera – {count} elemento",
+    "iconCount_other": "Papelera – {count} elementos"
   },
   "inference": {
     "prefilterShort": "Prefiltro",
