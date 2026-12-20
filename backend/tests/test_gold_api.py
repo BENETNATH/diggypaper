@@ -119,6 +119,13 @@ async def test_from_reviews_rejects_article_ids_of_another_project(
 
 
 async def test_delete_gold_lead(client, session, researcher_user, do_login):
+    """Soft delete (spec 2026-12-20-corbeille-commune R1) : 204, la ligne subsiste
+    dans la corbeille (30 j) et la référence quitte la liste. Test migré : il
+    assertait le hard delete."""
+    import uuid
+
+    from app.db.models import GoldArticle
+
     await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
     project, article = await _make_project_with_article(session, researcher_user)
     gid = (
@@ -130,6 +137,8 @@ async def test_delete_gold_lead(client, session, researcher_user, do_login):
     resp = await client.delete(f"/api/v1/projects/{project.id}/gold/{gid}")
     assert resp.status_code == 204
     assert (await client.get(f"/api/v1/projects/{project.id}/gold")).json()["items"] == []
+    g = await session.get(GoldArticle, uuid.UUID(gid))
+    assert g is not None and g.deleted_at is not None and g.deleted_by == researcher_user.id
 
 
 async def test_delete_gold_404(client, session, researcher_user, do_login):
@@ -139,6 +148,140 @@ async def test_delete_gold_404(client, session, researcher_user, do_login):
         f"/api/v1/projects/{project.id}/gold/00000000-0000-0000-0000-000000000000"
     )
     assert resp.status_code == 404
+
+
+async def test_delete_gold_already_deleted_404(client, session, researcher_user, do_login):
+    """R2 : un gold soft-deleted 404 sur toute opération d'écriture (re-DELETE)."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project, article = await _make_project_with_article(session, researcher_user)
+    gid = (
+        await client.post(
+            f"/api/v1/projects/{project.id}/gold",
+            json={"article_id": str(article.id), "ground_truth_json": VALID_GT},
+        )
+    ).json()["id"]
+    assert (await client.delete(f"/api/v1/projects/{project.id}/gold/{gid}")).status_code == 204
+    assert (await client.delete(f"/api/v1/projects/{project.id}/gold/{gid}")).status_code == 404
+
+
+async def _add_gold(client, project_id, article_id) -> str:
+    resp = await client.post(
+        f"/api/v1/projects/{project_id}/gold",
+        json={"article_id": str(article_id), "ground_truth_json": VALID_GT},
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()["id"]
+
+
+async def test_restore_gold(client, session, researcher_user, do_login):
+    """R3 : restore → 200 + payload, la référence revient dans la liste ;
+    re-restore → 409 gold_not_deleted ; inconnu → 404."""
+    import uuid
+
+    from app.db.models import GoldArticle
+
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project, article = await _make_project_with_article(session, researcher_user)
+    gid = await _add_gold(client, project.id, article.id)
+    await client.delete(f"/api/v1/projects/{project.id}/gold/{gid}")
+    r = await client.post(f"/api/v1/projects/{project.id}/gold/{gid}/restore")
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == gid
+    g = await session.get(GoldArticle, uuid.UUID(gid))
+    assert g.deleted_at is None
+    items = (await client.get(f"/api/v1/projects/{project.id}/gold")).json()["items"]
+    assert [i["id"] for i in items] == [gid]
+    r = await client.post(f"/api/v1/projects/{project.id}/gold/{gid}/restore")
+    assert r.status_code == 409
+    assert r.json()["detail"] == "gold_not_deleted"
+    r = await client.post(f"/api/v1/projects/{project.id}/gold/{uuid.uuid4()}/restore")
+    assert r.status_code == 404
+
+
+async def test_restore_gold_is_a_single_conditional_update(
+    client, session, researcher_user, do_login
+):
+    """R3 atomicité : UN seul UPDATE conditionnel (WHERE deleted_at IS NOT NULL)."""
+    from sqlalchemy import event
+
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project, article = await _make_project_with_article(session, researcher_user)
+    gid = await _add_gold(client, project.id, article.id)
+    await client.delete(f"/api/v1/projects/{project.id}/gold/{gid}")
+
+    statements = []
+
+    @event.listens_for(session.bind.sync_engine, "before_cursor_execute")
+    def _rec(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    r = await client.post(f"/api/v1/projects/{project.id}/gold/{gid}/restore")
+    assert r.status_code == 200, r.text
+
+    updates = [
+        s for s in statements if "gold_articles" in s and s.lstrip().upper().startswith("UPDATE")
+    ]
+    assert len(updates) == 1, f"restore = un seul UPDATE conditionnel, vu : {updates}"
+    assert "deleted_at IS NOT NULL" in updates[0], (
+        f"UPDATE non conditionnel — race double-restore R3 : {updates[0]}"
+    )
+
+
+async def test_readd_gold_after_soft_delete(client, session, researcher_user, do_login):
+    """R7 : index partiel — un gold soft-deleted n'occupe plus le couple
+    (search_id, article_id), le ré-ajouter réussit."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project, article = await _make_project_with_article(session, researcher_user)
+    gid = await _add_gold(client, project.id, article.id)
+    await client.delete(f"/api/v1/projects/{project.id}/gold/{gid}")
+    gid2 = await _add_gold(client, project.id, article.id)
+    assert gid2 != gid
+    items = (await client.get(f"/api/v1/projects/{project.id}/gold")).json()["items"]
+    assert [i["id"] for i in items] == [gid2]
+
+
+async def test_restore_gold_conflict_active_twin_409(client, session, researcher_user, do_login):
+    """R7 : restore par-dessus un jumeau ACTIF même (search_id, article_id) →
+    409 gold_already_active (l'index unique partiel le refuse)."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project, article = await _make_project_with_article(session, researcher_user)
+    gid = await _add_gold(client, project.id, article.id)
+    await client.delete(f"/api/v1/projects/{project.id}/gold/{gid}")
+    await _add_gold(client, project.id, article.id)  # jumeau actif
+    r = await client.post(f"/api/v1/projects/{project.id}/gold/{gid}/restore")
+    assert r.status_code == 409
+    assert r.json()["detail"] == "gold_already_active"
+    # l'actif reste seul dans la liste, le soft-deleted reste à la corbeille
+    items = (await client.get(f"/api/v1/projects/{project.id}/gold")).json()["items"]
+    assert [i["id"] for i in items] != [gid]
+
+
+async def test_restore_gold_non_lead_403(client, session, researcher_user, do_login):
+    """Restore = mêmes droits que la suppression : membre non-auteur non-LEAD → 403."""
+    from app.core.security import hash_password
+    from app.db.models import User, UserRole
+
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project, article = await _make_project_with_article(session, researcher_user)
+    gid = await _add_gold(client, project.id, article.id)
+    annotator = User(
+        email="annotator@lab.fr",
+        hashed_password=hash_password("annotator-pass-123"),
+        role=UserRole.RESEARCHER,
+        data_consent_given=True,
+    )
+    session.add(annotator)
+    await session.commit()
+    session.add(
+        ProjectMember(
+            project_id=project.id, user_id=annotator.id, role_in_project=ProjectMemberRole.ANNOTATOR
+        )
+    )
+    await session.commit()
+    await client.delete(f"/api/v1/projects/{project.id}/gold/{gid}")
+    await do_login("annotator@lab.fr", "annotator-pass-123", consent=True)
+    r = await client.post(f"/api/v1/projects/{project.id}/gold/{gid}/restore")
+    assert r.status_code == 403
 
 
 # --- Spec v4 R5 : les revues des autres participants sont visibles ------------------

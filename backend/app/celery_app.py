@@ -49,6 +49,7 @@ celery_app.conf.update(
         "app.tasks.inference",
         "app.tasks.maintenance",
         "app.tasks.notify",
+        "app.tasks.trash",
         "app.tasks.vectorize",
         "app.tasks.watch",
     ],
@@ -67,6 +68,21 @@ celery_app.conf.update(
         "purge_deleted_watches": {
             "task": "diggypaper.purge_deleted_watches",
             "schedule": crontab(minute=0, hour=4),
+        },
+        # Corbeille commune (spec 2026-12-20-corbeille-commune §2/R4) : mêmes 30 j,
+        # enchaînés derrière le purge veilles (la purge modèles peut traîner : poids
+        # OLLAMA à supprimer un par un).
+        "purge_deleted_models": {
+            "task": "diggypaper.purge_deleted_models",
+            "schedule": crontab(minute=0, hour=4),
+        },
+        "purge_deleted_gold": {
+            "task": "diggypaper.purge_deleted_gold",
+            "schedule": crontab(minute=30, hour=4),
+        },
+        "purge_deleted_benchmarks": {
+            "task": "diggypaper.purge_deleted_benchmarks",
+            "schedule": crontab(minute=0, hour=5),
         },
         # Watchdog: auto-resume borné des jobs FAILED sur erreurs transitoires
         # + e-mail plafond au lanceur (spec 2026-12-18-inference-resilience-gateway §2).

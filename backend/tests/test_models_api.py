@@ -1,6 +1,5 @@
 """Tests for the model routes (app/api/v1/models.py) — 100% offline."""
 
-import json
 from contextlib import contextmanager
 
 import httpx
@@ -13,6 +12,7 @@ from app.db.models import (
     InferenceJob,
     InferenceJobStatus,
     ModelRegistry,
+    ModelShare,
     Project,
     ProjectMember,
     ProjectMemberRole,
@@ -164,136 +164,51 @@ async def test_update_model_404(client, session, admin_user, do_login):
 
 
 async def test_delete_model_admin(client, session, admin_user, do_login):
-    """Ollama mock required: without it, DELETE would point to localhost:11434 and give 502."""
+    """Soft delete (spec 2026-12-20-corbeille-commune R1/R8) : 204, la ligne subsiste
+    dans la corbeille (30 j), le modèle quitte la liste. Test migré : le mock Ollama
+    tombait parce que DELETE appelait la suppression des poids — reportée au purge.
+    """
 
     def handler(req: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"deleted": True})
+        raise AssertionError("Ollama must not be called on soft delete")
 
     await do_login("admin@lab.fr", "admin-pass-123")
     mid = (
         await client.post("/api/v1/models", json={"name": "Kev-4B", "model_identifier": "x"})
     ).json()["id"]
-    real = httpx.AsyncClient
-
-    def mock_client(**kw):
-        return real(transport=httpx.MockTransport(handler), **kw)
-
-    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
-    try:
+    with _http(handler):
         resp = await client.delete(f"/api/v1/models/{mid}")
-    finally:
-        httpx.AsyncClient = real
+    assert resp.status_code == 204
+    body = (await client.get("/api/v1/models")).json()
+    assert body["items"] == []
+    assert body["total"] == 0  # R8 : le compteur exclut les soft-deleted
+    import uuid
+
+    m = await session.get(ModelRegistry, uuid.UUID(mid))
+    assert m is not None and m.deleted_at is not None and m.deleted_by == admin_user.id
+
+
+async def test_delete_ollama_model_soft_delete_keeps_weights(client, session, admin_user, do_login):
+    """R4 (spec 2026-12-20-corbeille-commune) : le soft delete ne touche PAS aux
+    poids OLLAMA — ils ne sont supprimés qu'au purge (30 j), pour préserver le
+    restore. Test migré : il assertait le DELETE Ollama au soft delete.
+    """
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        raise AssertionError("Ollama must not be called on soft delete")
+
+    await do_login("admin@lab.fr", "admin-pass-123")
+    mid = (
+        await client.post("/api/v1/models", json={"name": "Q", "model_identifier": "qwen3:4b"})
+    ).json()["id"]
+    with _http(handler):
+        resp = await client.delete(f"/api/v1/models/{mid}")
     assert resp.status_code == 204
     assert (await client.get("/api/v1/models")).json()["items"] == []
+    import uuid
 
-
-async def test_delete_ollama_model_calls_ollama_delete_then_removes_row(
-    client, session, admin_user, do_login
-):
-    seen = []
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        assert req.method == "DELETE"
-        assert req.url.path == "/api/delete"
-        assert json.loads(req.content) == {"name": "qwen3:4b"}
-        seen.append(req)
-        return httpx.Response(200, json={"deleted": True})
-
-    await do_login("admin@lab.fr", "admin-pass-123")
-    mid = (
-        await client.post("/api/v1/models", json={"name": "Q", "model_identifier": "qwen3:4b"})
-    ).json()["id"]
-    real = httpx.AsyncClient
-
-    def mock_client(**kw):
-        return real(transport=httpx.MockTransport(handler), **kw)
-
-    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
-    try:
-        resp = await client.delete(f"/api/v1/models/{mid}")
-    finally:
-        httpx.AsyncClient = real
-    assert resp.status_code == 204
-    assert (await client.get("/api/v1/models")).json()["items"] == []
-    assert len(seen) == 1
-
-
-async def test_delete_ollama_model_missing_on_ollama_still_removes_row(
-    client, session, admin_user, do_login
-):
-    """Idempotency: model already absent from Ollama (404) -> the registry row is still removed."""
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"error": "model 'qwen3:4b' not found"})
-
-    await do_login("admin@lab.fr", "admin-pass-123")
-    mid = (
-        await client.post("/api/v1/models", json={"name": "Q", "model_identifier": "qwen3:4b"})
-    ).json()["id"]
-    real = httpx.AsyncClient
-
-    def mock_client(**kw):
-        return real(transport=httpx.MockTransport(handler), **kw)
-
-    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
-    try:
-        resp = await client.delete(f"/api/v1/models/{mid}")
-    finally:
-        httpx.AsyncClient = real
-    assert resp.status_code == 204
-    assert (await client.get("/api/v1/models")).json()["items"] == []
-
-
-async def test_delete_ollama_model_ollama_http_error_502_keeps_row(
-    client, session, admin_user, do_login
-):
-    def handler(req: httpx.Request) -> httpx.Response:
-        return httpx.Response(500, json={"error": "boom"})
-
-    await do_login("admin@lab.fr", "admin-pass-123")
-    mid = (
-        await client.post("/api/v1/models", json={"name": "Q", "model_identifier": "qwen3:4b"})
-    ).json()["id"]
-    real = httpx.AsyncClient
-
-    def mock_client(**kw):
-        return real(transport=httpx.MockTransport(handler), **kw)
-
-    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
-    try:
-        resp = await client.delete(f"/api/v1/models/{mid}")
-    finally:
-        httpx.AsyncClient = real
-    assert resp.status_code == 502
-    assert resp.json()["detail"] == "ollama_delete_failed"
-    names = [m["name"] for m in (await client.get("/api/v1/models")).json()["items"]]
-    assert "Q" in names
-
-
-async def test_delete_ollama_model_network_error_502_keeps_row(
-    client, session, admin_user, do_login
-):
-    def handler(req: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("refused", request=req)
-
-    await do_login("admin@lab.fr", "admin-pass-123")
-    mid = (
-        await client.post("/api/v1/models", json={"name": "Q", "model_identifier": "qwen3:4b"})
-    ).json()["id"]
-    real = httpx.AsyncClient
-
-    def mock_client(**kw):
-        return real(transport=httpx.MockTransport(handler), **kw)
-
-    setattr(httpx, "AsyncClient", mock_client)  # noqa: B010 — mock httpx (ty refuse l'assignation)
-    try:
-        resp = await client.delete(f"/api/v1/models/{mid}")
-    finally:
-        httpx.AsyncClient = real
-    assert resp.status_code == 502
-    assert resp.json()["detail"] == "ollama_unreachable"
-    names = [m["name"] for m in (await client.get("/api/v1/models")).json()["items"]]
-    assert "Q" in names
+    m = await session.get(ModelRegistry, uuid.UUID(mid))
+    assert m is not None and m.deleted_at is not None
 
 
 async def test_delete_ollama_model_no_call_for_openai_api_backend(
@@ -321,6 +236,10 @@ async def test_delete_ollama_model_no_call_for_openai_api_backend(
         httpx.AsyncClient = real
     assert resp.status_code == 204
     assert (await client.get("/api/v1/models")).json()["items"] == []
+    import uuid
+
+    m = await session.get(ModelRegistry, uuid.UUID(mid))
+    assert m is not None and m.deleted_at is not None  # soft delete : la ligne subsiste
 
 
 async def test_delete_ollama_model_forbidden_before_ollama_call(
@@ -916,7 +835,8 @@ async def test_delete_model_in_use_by_active_benchmark_409(client, session, admi
 
 
 async def test_delete_model_after_finished_jobs_ok(client, session, admin_user, do_login):
-    """Guard: only PENDING/RUNNING jobs block (a finished job prevents nothing)."""
+    """Guard: only PENDING/RUNNING jobs block (a finished job prevents nothing).
+    Soft delete (spec 2026-12-20-corbeille-commune R4) : aucun appel Ollama."""
     session.add(ModelRegistry(name="Q", backend_type="OLLAMA", model_identifier="qwen3:4b"))
     session.add(InferenceJob(model_used="Q", status=InferenceJobStatus.COMPLETED))
     session.add(BenchmarkRun(models_tested=["Q"], status=BenchmarkStatus.FAILED))
@@ -926,7 +846,9 @@ async def test_delete_model_after_finished_jobs_ok(client, session, admin_user, 
     with _http(handler):
         resp = await client.delete(f"/api/v1/models/{await _row_id(session, 'Q')}")
     assert resp.status_code == 204
-    assert len(seen) == 1
+    assert seen == []
+    m = await session.get(ModelRegistry, await _row_id(session, "Q"))
+    assert m is not None and m.deleted_at is not None
 
 
 async def test_delete_ollama_model_owned_by_non_admin_403_before_ollama(
@@ -965,21 +887,6 @@ async def test_delete_ollama_model_shared_identifier_latest_alias_keeps_weights(
     assert resp.status_code == 204
     assert seen == []
     assert await _names(client) == ["Q-lat"]
-
-
-async def test_delete_ollama_model_same_identifier_other_backend_still_deletes_weights(
-    client, session, admin_user, do_login
-):
-    """A row from another backend with the same identifier does not share the Ollama weights."""
-    session.add(ModelRegistry(name="Q", backend_type="OLLAMA", model_identifier="qwen3:4b"))
-    session.add(ModelRegistry(name="Q-gguf", backend_type="LLAMA_CPP", model_identifier="qwen3:4b"))
-    await session.commit()
-    await do_login("admin@lab.fr", "admin-pass-123")
-    seen, handler = _recorder()
-    with _http(handler):
-        resp = await client.delete(f"/api/v1/models/{await _row_id(session, 'Q')}")
-    assert resp.status_code == 204
-    assert len(seen) == 1
 
 
 @pytest.mark.parametrize("field", ["model", "prefilter_model"])
@@ -1067,11 +974,12 @@ async def test_delete_model_missing_404(client, session, admin_user, do_login):
     [("off", None), ("host", "http://ollama:11434/v1")],
     ids=["off", "host-base-compose"],
 )
-async def test_off_or_host_default_delete_ollama_model_removes_row_only(
+async def test_off_or_host_default_delete_ollama_model_soft_deletes_only(
     client, session, admin_user, do_login, monkeypatch, mode, base_url
 ):
-    """Ollama not managed by the instance: the registry row is deleted (204), Ollama is
-    NOT called (the weights are not ours) — no more unremovable row."""
+    """Ollama not managed by the instance: soft delete (204) stamps the row, Ollama is
+    NOT called (the weights are not ours — purge won't touch them either). Test migré :
+    il assertait la suppression de la ligne ; la ligne subsiste (corbeille 30 j)."""
     from app.api.v1 import models as m
     from app.settings.service import set_setting
 
@@ -1087,6 +995,8 @@ async def test_off_or_host_default_delete_ollama_model_removes_row_only(
     assert resp.status_code == 204
     assert seen == []
     assert "Q" not in await _names(client)
+    q = await session.get(ModelRegistry, await _row_id(session, "Q"))
+    assert q is not None and q.deleted_at is not None
 
 
 # --- §5 POST /models/{id}/test ---
@@ -1388,3 +1298,163 @@ async def test_test_external_model_busy_when_key_lock_held(
     assert resp.status_code == 200
     assert resp.json() == {"ok": False, "error": "model_busy"}
     assert seen == []  # l'endpoint n'est pas pingé
+
+
+# --- Corbeille commune (spec 2026-12-20-corbeille-commune §2/§3) : restore + gardes ---
+
+
+async def test_restore_model(client, session, admin_user, do_login):
+    """R3 : restore → 200 + payload, le modèle revient dans la liste ; re-restore
+    → 409 model_not_deleted ; inconnu → 404."""
+    import uuid
+
+    await do_login("admin@lab.fr", "admin-pass-123")
+    mid = (
+        await client.post("/api/v1/models", json={"name": "Kev-4B", "model_identifier": "x"})
+    ).json()["id"]
+    await client.delete(f"/api/v1/models/{mid}")
+    r = await client.post(f"/api/v1/models/{mid}/restore")
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "Kev-4B"
+    m = await session.get(ModelRegistry, uuid.UUID(mid))
+    assert m.deleted_at is None
+    assert "Kev-4B" in await _names(client)
+    r = await client.post(f"/api/v1/models/{mid}/restore")
+    assert r.status_code == 409
+    assert r.json()["detail"] == "model_not_deleted"
+    r = await client.post(f"/api/v1/models/{uuid.uuid4()}/restore")
+    assert r.status_code == 404
+
+
+async def test_restore_model_is_a_single_conditional_update(client, session, admin_user, do_login):
+    """R3 atomicité (même garde que le restore veille) : UN seul UPDATE conditionnel
+    (WHERE deleted_at IS NOT NULL), jamais un read-check-write."""
+    from sqlalchemy import event
+
+    await do_login("admin@lab.fr", "admin-pass-123")
+    mid = (await client.post("/api/v1/models", json={"name": "Q", "model_identifier": "x"})).json()[
+        "id"
+    ]
+    await client.delete(f"/api/v1/models/{mid}")
+
+    statements = []
+
+    @event.listens_for(session.bind.sync_engine, "before_cursor_execute")
+    def _rec(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    r = await client.post(f"/api/v1/models/{mid}/restore")
+    assert r.status_code == 200, r.text
+
+    updates = [
+        s for s in statements if "model_registry" in s and s.lstrip().upper().startswith("UPDATE")
+    ]
+    assert len(updates) == 1, f"restore = un seul UPDATE conditionnel, vu : {updates}"
+    assert "deleted_at IS NOT NULL" in updates[0], (
+        f"UPDATE non conditionnel — race double-restore R3 : {updates[0]}"
+    )
+
+
+async def test_restore_model_owner_ok(client, session, researcher_user, do_login):
+    """Le propriétaire d'un modèle externe restaure son propre modèle soft-deleted."""
+    from datetime import UTC, datetime
+
+    session.add(
+        ModelRegistry(
+            name="Ext",
+            backend_type="OPENAI_API",
+            model_identifier="https://api.x/v1#m",
+            owner_id=researcher_user.id,
+            deleted_at=datetime.now(UTC),
+            deleted_by=researcher_user.id,
+        )
+    )
+    await session.commit()
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    r = await client.post(f"/api/v1/models/{await _row_id(session, 'Ext')}/restore")
+    assert r.status_code == 200, r.text
+    assert "Ext" in await _names(client)
+
+
+async def test_restore_model_shared_user_403(
+    client, session, admin_user, researcher_user, do_login
+):
+    """R5 : le partage d'utilisation ne donne PAS le restore — owner/admin seulement."""
+    from datetime import UTC, datetime
+
+    session.add(
+        ModelRegistry(
+            name="Q",
+            backend_type="LLAMA_CPP",
+            model_identifier="q",
+            owner_id=admin_user.id,
+            deleted_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
+    session.add(ModelShare(model_id=await _row_id(session, "Q"), user_id=researcher_user.id))
+    await session.commit()
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    r = await client.post(f"/api/v1/models/{await _row_id(session, 'Q')}/restore")
+    assert r.status_code == 403
+
+
+async def test_delete_model_already_deleted_404(client, session, admin_user, do_login):
+    """R2 : un modèle soft-deleted 404 sur toute opération d'écriture (re-DELETE)."""
+    import uuid
+
+    await do_login("admin@lab.fr", "admin-pass-123")
+    mid = (await client.post("/api/v1/models", json={"name": "Q", "model_identifier": "x"})).json()[
+        "id"
+    ]
+    assert (await client.delete(f"/api/v1/models/{mid}")).status_code == 204
+    assert (await client.delete(f"/api/v1/models/{mid}")).status_code == 404
+    m = await session.get(ModelRegistry, uuid.UUID(mid))
+    assert m is not None and m.deleted_at is not None  # la corbeille intacte
+
+
+async def test_patch_deleted_model_404(client, session, admin_user, do_login):
+    """R2 : PATCH sur un modèle soft-deleted → 404 (is_active reste inchangé)."""
+    from datetime import UTC, datetime
+
+    session.add(
+        ModelRegistry(
+            name="Q",
+            backend_type="LLAMA_CPP",
+            model_identifier="q",
+            owner_id=admin_user.id,
+            deleted_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
+    await do_login("admin@lab.fr", "admin-pass-123")
+    r = await client.patch(
+        f"/api/v1/models/{await _row_id(session, 'Q')}", json={"is_active": False}
+    )
+    assert r.status_code == 404
+
+
+async def test_usable_models_excludes_soft_deleted(session, admin_user):
+    """R8 : usable_models exclut les soft-deleted (comme list_models et total)."""
+    from datetime import UTC, datetime
+
+    from app.model_access import usable_models
+
+    session.add(
+        ModelRegistry(
+            name="Q",
+            backend_type="OLLAMA",
+            model_identifier="q",
+            is_active=True,
+            deleted_at=datetime.now(UTC),
+        )
+    )
+    session.add(
+        ModelRegistry(name="R", backend_type="OLLAMA", model_identifier="r", is_active=True)
+    )
+    await session.commit()
+    project = Project(title="P", created_by=admin_user.id)
+    session.add(project)
+    await session.commit()
+    got = await usable_models(session, admin_user, ["Q", "R"], project_id=project.id)
+    assert [m.name for m in got] == ["R"]

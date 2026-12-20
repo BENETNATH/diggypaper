@@ -59,11 +59,13 @@ async def usable_models(
 ) -> list[ModelRegistry]:
     """Models from ``names`` that ``user`` can run in this project (the others
     are omitted). Deactivated models (``is_active=false``) are never executable:
-    revocation, not display (owner decision 2026-11-19)."""
+    revocation, not display (owner decision 2026-11-19). Soft-deleted models are
+    excluded too (spec 2026-12-20-corbeille-commune R8)."""
     rows = await db.execute(
         select(ModelRegistry).where(
             ModelRegistry.name.in_(names),
             ModelRegistry.is_active.is_(True),
+            ModelRegistry.deleted_at.is_(None),
             access_filter(user, project_id),
         )
     )

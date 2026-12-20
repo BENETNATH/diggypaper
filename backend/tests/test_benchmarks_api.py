@@ -584,7 +584,10 @@ async def test_rerun_non_lead_403(client, session, researcher_user, do_login, mo
 
 
 async def test_delete_benchmark_run(client, session, researcher_user, do_login):
-    """LEAD deletes a finished run: 204, the run and its results leave the history."""
+    """LEAD deletes a finished run: 204 soft — the run leaves the history but the
+    row AND its results stay (corbeille 30 j, spec 2026-12-20-corbeille-commune R9 ;
+    le hard-delete des résultats n'arrive qu'au purge). Test migré : il assertait
+    le hard-delete des results."""
     from app.db.models import BenchmarkResult
 
     await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
@@ -597,10 +600,116 @@ async def test_delete_benchmark_run(client, session, researcher_user, do_login):
     resp = await client.delete(f"/api/v1/projects/{project_id}/benchmarks/{run.id}")
     assert resp.status_code == 204
     assert (await client.get(f"/api/v1/projects/{project_id}/benchmarks")).json() == {"items": []}
+    # R9 : soft delete — results/predictions conservés (FK CASCADE seulement au purge)
     row = await session.execute(
         select(BenchmarkResult.id).where(BenchmarkResult.id == uuid.UUID(rid))
     )
-    assert row.first() is None
+    assert row.first() is not None
+    r = (await session.execute(select(BenchmarkRun).where(BenchmarkRun.id == run.id))).scalar_one()
+    assert r.deleted_at is not None and r.deleted_by == researcher_user.id
+
+
+async def test_delete_benchmark_already_deleted_404(client, session, researcher_user, do_login):
+    """R2 : un run soft-deleted 404 sur toute opération d'écriture (re-DELETE)."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project_id = await _create_project(client)
+    run = await _make_run(session, project_id, BenchmarkStatus.COMPLETED)
+    assert (
+        await client.delete(f"/api/v1/projects/{project_id}/benchmarks/{run.id}")
+    ).status_code == 204
+    assert (
+        await client.delete(f"/api/v1/projects/{project_id}/benchmarks/{run.id}")
+    ).status_code == 404
+
+
+async def test_restore_benchmark(client, session, researcher_user, do_login):
+    """R3 : restore → 200 + payload, le run revient dans la liste ; re-restore →
+    409 benchmark_not_deleted ; inconnu → 404."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project_id = await _create_project(client)
+    run = await _make_run(session, project_id, BenchmarkStatus.COMPLETED)
+    await client.delete(f"/api/v1/projects/{project_id}/benchmarks/{run.id}")
+    r = await client.post(f"/api/v1/projects/{project_id}/benchmarks/{run.id}/restore")
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == str(run.id)
+    fresh = (
+        await session.execute(select(BenchmarkRun).where(BenchmarkRun.id == run.id))
+    ).scalar_one()
+    assert fresh.deleted_at is None
+    items = (await client.get(f"/api/v1/projects/{project_id}/benchmarks")).json()["items"]
+    assert [i["id"] for i in items] == [str(run.id)]
+    r = await client.post(f"/api/v1/projects/{project_id}/benchmarks/{run.id}/restore")
+    assert r.status_code == 409
+    assert r.json()["detail"] == "benchmark_not_deleted"
+    r = await client.post(f"/api/v1/projects/{project_id}/benchmarks/{uuid.uuid4()}/restore")
+    assert r.status_code == 404
+
+
+async def test_restore_benchmark_is_a_single_conditional_update(
+    client, session, researcher_user, do_login
+):
+    """R3 atomicité : UN seul UPDATE conditionnel (WHERE deleted_at IS NOT NULL)."""
+    from sqlalchemy import event
+
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project_id = await _create_project(client)
+    run = await _make_run(session, project_id, BenchmarkStatus.COMPLETED)
+    await client.delete(f"/api/v1/projects/{project_id}/benchmarks/{run.id}")
+
+    statements = []
+
+    @event.listens_for(session.bind.sync_engine, "before_cursor_execute")
+    def _rec(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    r = await client.post(f"/api/v1/projects/{project_id}/benchmarks/{run.id}/restore")
+    assert r.status_code == 200, r.text
+
+    updates = [
+        s for s in statements if "benchmark_runs" in s and s.lstrip().upper().startswith("UPDATE")
+    ]
+    assert len(updates) == 1, f"restore = un seul UPDATE conditionnel, vu : {updates}"
+    assert "deleted_at IS NOT NULL" in updates[0], (
+        f"UPDATE non conditionnel — race double-restore R3 : {updates[0]}"
+    )
+
+
+async def test_restore_benchmark_non_lead_403(client, session, researcher_user, do_login):
+    """Restore = mêmes droits que la suppression : LEAD seulement."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project_id = await _create_project(client)
+    run = await _make_run(session, project_id, BenchmarkStatus.COMPLETED)
+    member = await session.get(ProjectMember, (uuid.UUID(project_id), researcher_user.id))
+    member.role_in_project = ProjectMemberRole.ANNOTATOR
+    await session.commit()
+    await client.delete(f"/api/v1/projects/{project_id}/benchmarks/{run.id}")
+    r = await client.post(f"/api/v1/projects/{project_id}/benchmarks/{run.id}/restore")
+    assert r.status_code == 403
+
+
+async def test_rerun_deleted_benchmark_404(client, session, researcher_user, do_login):
+    """R2 : un run soft-deleted 404 sur les opérations le visant (rerun)."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project_id = await _create_project(client)
+    run = await _make_run(session, project_id, BenchmarkStatus.COMPLETED)
+    await client.delete(f"/api/v1/projects/{project_id}/benchmarks/{run.id}")
+    r = await client.post(f"/api/v1/projects/{project_id}/benchmarks/{run.id}/rerun")
+    assert r.status_code == 404
+
+
+async def test_vote_on_deleted_benchmark_404(client, session, researcher_user, do_login):
+    """R2 : un run soft-deleted 404 sur toute opération d'écriture le visant —
+    y compris les votes (PUT avec un article inconnu = 500 FK avant le garde,
+    DELETE = 204 no-op avant le garde)."""
+    await do_login("researcher@lab.fr", "researcher-pass-123", consent=True)
+    project_id = await _create_project(client)
+    run = await _make_run(session, project_id, BenchmarkStatus.COMPLETED)
+    await client.delete(f"/api/v1/projects/{project_id}/benchmarks/{run.id}")
+    url = f"/api/v1/projects/{project_id}/benchmarks/{run.id}/articles/{uuid.uuid4()}/vote"
+    r = await client.put(url, json={"model_name": "Kev-4B"})
+    assert r.status_code == 404
+    assert r.json()["detail"] == "benchmark run not found"
+    assert (await client.delete(url)).status_code == 404
 
 
 async def test_delete_active_run_409(client, session, researcher_user, do_login):

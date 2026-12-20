@@ -5,11 +5,13 @@ Read: member of the project. Write: LEAD of the project.
 """
 
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db
@@ -350,12 +352,68 @@ async def list_gold(
 
 @router.delete("/{project_id}/gold/{gold_id}", status_code=204)
 async def delete_gold(project_id: uuid.UUID, gold_id: uuid.UUID, db: DbDep, user: UserDep) -> None:
-    """Removes a reference from the gold (LEAD, or the person who had added it)."""
+    """Soft delete (spec 2026-12-20-corbeille-commune R1): stamps ``deleted_at`` +
+    ``deleted_by``, the row stays for the 30-day trash. Rights unchanged: a member,
+    the person who added it, or the LEAD."""
     await _require_project_member(db, project_id, user)
+    g = await db.get(GoldArticle, gold_id)
+    if g is None or g.project_id != project_id or g.deleted_at is not None:
+        # R2: a soft-deleted reference 404s on every write operation (re-DELETE)
+        raise HTTPException(status_code=404, detail="gold article not found")
+    if g.added_by != user.id:
+        await _require_lead(db, project_id, user)
+    g.deleted_at = datetime.now(UTC)
+    g.deleted_by = user.id
+    await db.commit()
+
+
+@router.post("/{project_id}/gold/{gold_id}/restore")
+async def restore_gold(project_id: uuid.UUID, gold_id: uuid.UUID, db: DbDep, user: UserDep) -> dict:
+    """Undo a soft delete (R3): 200 + the full reference; 409 ``gold_not_deleted``
+    when not in the trash. ONE conditional UPDATE (the ``restore_watch`` pattern).
+    R7: restoring over an ACTIVE twin (same search_id, article_id) violates the
+    partial unique index → 409 ``gold_already_active``. Pre-check in the same
+    transaction (the common path), IntegrityError caught as the atomic backstop
+    (twin inserted between the check and the UPDATE)."""
+    project = await _require_project_member(db, project_id, user)
     g = await db.get(GoldArticle, gold_id)
     if g is None or g.project_id != project_id:
         raise HTTPException(status_code=404, detail="gold article not found")
     if g.added_by != user.id:
         await _require_lead(db, project_id, user)
-    await db.delete(g)
+    if g.search_id is not None and g.article_id is not None:
+        # (NULL, …) never conflicts: the unique index treats NULLs as distinct.
+        twin = (
+            await db.execute(
+                select(GoldArticle.id)
+                .where(
+                    GoldArticle.search_id == g.search_id,
+                    GoldArticle.article_id == g.article_id,
+                    GoldArticle.deleted_at.is_(None),
+                    GoldArticle.id != gold_id,
+                )
+                .limit(1)
+            )
+        ).first()
+        if twin is not None:
+            raise HTTPException(status_code=409, detail="gold_already_active")
+    try:
+        res = await db.execute(
+            update(GoldArticle)
+            .where(
+                GoldArticle.id == gold_id,
+                GoldArticle.project_id == project_id,
+                GoldArticle.deleted_at.is_not(None),
+            )
+            .values(deleted_at=None)
+        )
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="gold_already_active") from None
+    if res.rowcount == 0:  # ty: ignore[missing-attribute] — CursorResult.rowcount, stubs élargissent en Result
+        raise HTTPException(status_code=409, detail="gold_not_deleted")
     await db.commit()
+    await db.refresh(g)
+    scope = await get_search(db, project, None)
+    article = await db.get(Article, g.article_id) if g.article_id else None
+    return (await _items(db, project, scope, [(g, article.title if article else None)]))[0]

@@ -176,6 +176,9 @@ async def list_deleted_watches(project_id: uuid.UUID, db: DbDep, user: UserDep) 
     for w in rows:
         item = await _full(db, w)
         item["deletedAt"] = w.deleted_at.isoformat() if w.deleted_at else None
+        # « Supprimé par X » — null pour une ligne estampillée avant deleted_by (R12).
+        deleter = await db.get(User, w.deleted_by) if w.deleted_by else None
+        item["deletedBy"] = (deleter.full_name or deleter.email) if deleter else None
         items.append(item)
     return {"items": items}
 
@@ -254,12 +257,14 @@ async def update_watch(
 async def delete_watch(
     project_id: uuid.UUID, watch_id: uuid.UUID, db: DbDep, user: UserDep
 ) -> None:
-    """Soft delete (spec 2026-12-20 R1): stamps ``deleted_at``, the row stays for
-    the 30-day trash — the inline undo and the restore endpoint bring it back."""
+    """Soft delete (spec 2026-12-20 R1): stamps ``deleted_at`` + ``deleted_by``,
+    the row stays for the 30-day trash — the inline undo and the restore endpoint
+    bring it back."""
     project = await _require_project_member(db, project_id, user)
     await _require_lead_or_admin(db, project_id, user)
     w = await _get_watch(db, project, watch_id)
     w.deleted_at = datetime.now(UTC)
+    w.deleted_by = user.id
     await db.commit()
 
 

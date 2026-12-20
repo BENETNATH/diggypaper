@@ -440,6 +440,13 @@ class ModelRegistry(Base):
     owner_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="CASCADE")
     )
+    # Soft delete (spec 2026-12-20-corbeille-commune R1/R8): DELETE stamps this, the
+    # trash keeps the row 30 days. OLLAMA weights are removed AT THE PURGE only (R4)
+    # — a soft-deleted model stays restorable with its weights.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
 
 
 class ModelShare(Base):
@@ -538,6 +545,12 @@ class BenchmarkRun(Base):
     )
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
+    )
+    # Soft delete (spec 2026-12-20-corbeille-commune R1/R9): a finished run's DELETE
+    # stamps this; the trash keeps results/predictions (FK CASCADE fires at the purge).
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
 
     project: Mapped["Project | None"] = relationship(back_populates="benchmark_runs")
@@ -700,7 +713,17 @@ class GoldArticle(Base):
     __table_args__ = (
         Index("ix_gold_articles_project_id", "project_id"),
         Index("ix_gold_articles_article_id", "article_id"),
-        Index("uq_gold_articles_search_article", "search_id", "article_id", unique=True),
+        # One gold per (search, article) — PARTIAL (spec 2026-12-20-corbeille-commune
+        # R7): a soft-deleted reference no longer occupies the constraint, so the same
+        # pair can be re-added; restoring over an active twin is refused (409).
+        Index(
+            "uq_gold_articles_search_article",
+            "search_id",
+            "article_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+            sqlite_where=text("deleted_at IS NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, **_uuid_pk())
@@ -720,6 +743,12 @@ class GoldArticle(Base):
         Uuid, ForeignKey("human_annotations.id", ondelete="SET NULL")
     )
     added_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    # Soft delete (spec 2026-12-20-corbeille-commune R1/R7): DELETE stamps this, the
+    # trash keeps the row 30 days; the partial unique index above frees the pair.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
 
@@ -1017,6 +1046,11 @@ class Watch(Base):
     # the trash keeps the row 30 days, the daily beat hard-deletes it past retention.
     # Nullable without server_default — existing watches stay active, no backfill (R7).
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Who stamped the delete (spec 2026-12-20-corbeille-commune R1): « Supprimé par X ».
+    # SET NULL: an admin purge of the user leaves the trace, anonymized.
+    deleted_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
 
     project: Mapped["Project"] = relationship(back_populates="watches")
     search: Mapped["Search"] = relationship(back_populates="watches")

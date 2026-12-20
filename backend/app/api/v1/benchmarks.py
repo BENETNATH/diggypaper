@@ -5,11 +5,12 @@ Read: member of the project. Trigger: LEAD of the project, rate limiting per IP 
 """
 
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import metrics
@@ -196,7 +197,7 @@ async def cancel_benchmark(
     await _require_project_member(db, project_id, user)
     await _require_lead(db, project_id, user)
     run = await db.get(BenchmarkRun, run_id)
-    if run is None or run.project_id != project_id:
+    if run is None or run.project_id != project_id or run.deleted_at is not None:
         raise HTTPException(status_code=404, detail="benchmark run not found")
     if run.status not in (
         BenchmarkStatus.PENDING,
@@ -217,7 +218,7 @@ async def _pausable_run(
     await _require_project_member(db, project_id, user)
     await _require_lead(db, project_id, user)
     run = await db.get(BenchmarkRun, run_id)
-    if run is None:
+    if run is None or run.deleted_at is not None:
         raise HTTPException(status_code=404, detail="benchmark run not found")
     if run.project_id != project_id:
         raise HTTPException(status_code=403, detail="benchmark run not in this project")
@@ -281,7 +282,7 @@ async def rerun_benchmark(
     await _require_project_member(db, project_id, user)
     await _require_lead(db, project_id, user)
     run = await db.get(BenchmarkRun, run_id)
-    if run is None or run.project_id != project_id:
+    if run is None or run.project_id != project_id or run.deleted_at is not None:
         raise HTTPException(status_code=404, detail="benchmark run not found")
     if await job_blind(db, run):
         # the run's scores are an oracle on the masked answers — 404,
@@ -330,7 +331,7 @@ async def retry_benchmark_errors(
     await _require_project_member(db, project_id, user)
     await _require_lead(db, project_id, user)
     run = await db.get(BenchmarkRun, run_id)
-    if run is None or run.project_id != project_id:
+    if run is None or run.project_id != project_id or run.deleted_at is not None:
         raise HTTPException(status_code=404, detail="benchmark run not found")
     if await job_blind(db, run):
         # re-running the failed predictions would re-expose the masked
@@ -359,16 +360,49 @@ async def retry_benchmark_errors(
 async def delete_benchmark(
     project_id: uuid.UUID, run_id: uuid.UUID, db: DbDep, user: UserDep
 ) -> None:
-    """Delete a finished benchmark run and its results (LEAD; stop an active run first)."""
+    """Soft delete (spec 2026-12-20-corbeille-commune R1/R9): stamps ``deleted_at``
+    + ``deleted_by``; results/predictions STAY (their FK CASCADE fires at the purge
+    only). LEAD; a PENDING/RUNNING run must be stopped first (409)."""
     await _require_project_member(db, project_id, user)
     await _require_lead(db, project_id, user)
     run = await db.get(BenchmarkRun, run_id)
-    if run is None or run.project_id != project_id:
+    if run is None or run.project_id != project_id or run.deleted_at is not None:
+        # R2: a soft-deleted run 404s on every write operation (re-DELETE)
         raise HTTPException(status_code=404, detail="benchmark run not found")
     if run.status in (BenchmarkStatus.PENDING, BenchmarkStatus.RUNNING):
         raise HTTPException(status_code=409, detail="stop the benchmark before deleting it")
-    await db.delete(run)  # results / predictions: FK ondelete=CASCADE
+    run.deleted_at = datetime.now(UTC)
+    run.deleted_by = user.id
     await db.commit()
+
+
+@router.post("/{project_id}/benchmarks/{run_id}/restore")
+async def restore_benchmark(
+    project_id: uuid.UUID, run_id: uuid.UUID, db: DbDep, user: UserDep
+) -> dict:
+    """Undo a soft delete (R3): 200 + the run payload; 409 ``benchmark_not_deleted``
+    when not in the trash. ONE conditional UPDATE (the ``restore_watch`` pattern)."""
+    await _require_project_member(db, project_id, user)
+    await _require_lead(db, project_id, user)
+    res = await db.execute(
+        update(BenchmarkRun)
+        .where(
+            BenchmarkRun.id == run_id,
+            BenchmarkRun.project_id == project_id,
+            BenchmarkRun.deleted_at.is_not(None),
+        )
+        .values(deleted_at=None)
+    )
+    if res.rowcount == 0:  # ty: ignore[missing-attribute] — CursorResult.rowcount, stubs élargissent en Result
+        run = await db.get(BenchmarkRun, run_id)
+        if run is None or run.project_id != project_id:
+            raise HTTPException(status_code=404, detail="benchmark run not found")
+        raise HTTPException(status_code=409, detail="benchmark_not_deleted")
+    await db.commit()
+    run = await db.get(BenchmarkRun, run_id)
+    assert run is not None  # ligne garantie : l'UPDATE conditionnel vient de matcher (rowcount 1)
+    await db.refresh(run)
+    return _run_payload(run)
 
 
 @router.get("/{project_id}/benchmarks")
@@ -378,7 +412,7 @@ async def list_benchmarks(project_id: uuid.UUID, db: DbDep, user: UserDep) -> di
         (
             await db.execute(
                 select(BenchmarkRun)
-                .where(BenchmarkRun.project_id == project_id)
+                .where(BenchmarkRun.project_id == project_id, BenchmarkRun.deleted_at.is_(None))
                 .order_by(BenchmarkRun.created_at, BenchmarkRun.id)
             )
         )
@@ -544,7 +578,8 @@ async def cast_vote(
     """Set or change this member's preferred variant for an article."""
     await _require_project_member(db, project_id, user)
     run = await db.get(BenchmarkRun, run_id)
-    if run is None or run.project_id != project_id:
+    if run is None or run.project_id != project_id or run.deleted_at is not None:
+        # R2 : un run soft-deleted 404 sur toute opération d'écriture le visant
         raise HTTPException(status_code=404, detail="benchmark run not found")
     existing = (
         await db.execute(
@@ -583,7 +618,8 @@ async def remove_vote(
     """Remove this member's vote for an article."""
     await _require_project_member(db, project_id, user)
     run = await db.get(BenchmarkRun, run_id)
-    if run is None or run.project_id != project_id:
+    if run is None or run.project_id != project_id or run.deleted_at is not None:
+        # R2 : un run soft-deleted 404 sur toute opération d'écriture le visant
         raise HTTPException(status_code=404, detail="benchmark run not found")
     existing = (
         await db.execute(

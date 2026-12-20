@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated
 
 import httpx
@@ -19,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from redis import asyncio as redis_asyncio
 from redis.exceptions import RedisError
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import hardware
@@ -47,7 +48,6 @@ from app.inference import (
     make_inference_service,
     model_lock_identifier,
     model_lock_key,
-    ollama_ref,
     public_model_ref,
 )
 from app.model_access import access_filter, check_public_url, check_url_secrets, is_internal_url
@@ -370,7 +370,11 @@ async def list_models(
         (
             await db.execute(
                 select(ModelRegistry)
-                .where(ModelRegistry.is_active.is_(True), access_filter(user, project_id))
+                .where(
+                    ModelRegistry.is_active.is_(True),
+                    ModelRegistry.deleted_at.is_(None),
+                    access_filter(user, project_id),
+                )
                 .order_by(ModelRegistry.name)
             )
         )
@@ -379,7 +383,9 @@ async def list_models(
     )
     total = (
         await db.execute(
-            select(func.count()).select_from(ModelRegistry).where(ModelRegistry.is_active.is_(True))
+            select(func.count())
+            .select_from(ModelRegistry)
+            .where(ModelRegistry.is_active.is_(True), ModelRegistry.deleted_at.is_(None))
         )
     ).scalar_one()
     return {"items": [_payload(m, user) for m in items], "total": total}
@@ -503,8 +509,8 @@ async def register_external(payload: ExternalModel, db: DbDep, user: UserDep) ->
 @router.patch("/{model_id}")
 async def update_model(model_id: uuid.UUID, payload: ModelUpdate, db: DbDep, user: UserDep) -> dict:
     m = await db.get(ModelRegistry, model_id)
-    if m is None:
-        raise HTTPException(status_code=404, detail="model not found")
+    if m is None or m.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="model not found")  # R2 : corbeille invisible
     _require_owner_or_admin(m, user)
     if user.role != UserRole.ADMIN and (payload.ram_usage_mb or payload.model_identifier):
         raise HTTPException(status_code=403, detail="admin required")  # seul is_active
@@ -598,35 +604,46 @@ async def _in_use(db: AsyncSession, name: str) -> bool:
 
 @router.delete("/{model_id}", status_code=204)
 async def delete_model(model_id: uuid.UUID, db: DbDep, user: UserDep) -> None:
+    """Soft delete (spec 2026-12-20-corbeille-commune R1/R4): stamps ``deleted_at``
+    + ``deleted_by``, the row stays for the 30-day trash. OLLAMA WEIGHTS ARE NOT
+    TOUCHED here — they are removed at the purge only (a soft-deleted model stays
+    restorable with its weights). Guards kept: owner/admin, OLLAMA → admin,
+    ``_in_use`` → 409."""
     m = await db.get(ModelRegistry, model_id)
-    if m is None:
+    if m is None or m.deleted_at is not None:
+        # R2: a soft-deleted model 404s on every write operation (re-DELETE)
         raise HTTPException(status_code=404, detail="model not found")
     _require_owner_or_admin(m, user)
     if m.backend_type == "OLLAMA":
         await _require_admin(user)  # server weight: never on the single owner_id NULL invariant
     if await _in_use(db, m.name):
         raise HTTPException(status_code=409, detail="model_in_use")
-    if m.backend_type == "OLLAMA":
-        # Weights removed BEFORE the registry row (502 -> row kept), only if Ollama
-        # is managed by the instance and no other row points at the same weights.
-        try:
-            await _require_ollama(db)
-            managed = True
-        except HTTPException:
-            managed = False
-        # "qwen3" == "qwen3:latest" for Ollama: we compare the normalized identifiers.
-        others = (
-            await db.execute(
-                select(ModelRegistry.model_identifier).where(
-                    ModelRegistry.backend_type == "OLLAMA", ModelRegistry.id != m.id
-                )
-            )
-        ).scalars()
-        shared = any(ollama_ref(o) == ollama_ref(m.model_identifier) for o in others)
-        if managed and not shared:
-            await _ollama_delete(db, m.model_identifier)
-    await db.delete(m)
+    m.deleted_at = datetime.now(UTC)
+    m.deleted_by = user.id
     await db.commit()
+
+
+@router.post("/{model_id}/restore")
+async def restore_model(model_id: uuid.UUID, db: DbDep, user: UserDep) -> dict:
+    """Undo a soft delete (R3): 200 + the model payload; 409 ``model_not_deleted``
+    when the model is not in the trash. Owner/admin only — a usage share does not
+    grant the restore (R5). ONE conditional UPDATE (the ``restore_watch`` pattern):
+    the DB serializes concurrent restores, exactly one sees rowcount 1. No weight
+    call: the weights were never removed at soft delete."""
+    m = await db.get(ModelRegistry, model_id)
+    if m is None:
+        raise HTTPException(status_code=404, detail="model not found")
+    _require_owner_or_admin(m, user)
+    res = await db.execute(
+        update(ModelRegistry)
+        .where(ModelRegistry.id == model_id, ModelRegistry.deleted_at.is_not(None))
+        .values(deleted_at=None)
+    )
+    if res.rowcount == 0:  # ty: ignore[missing-attribute] — CursorResult.rowcount, stubs élargissent en Result
+        raise HTTPException(status_code=409, detail="model_not_deleted")
+    await db.commit()
+    await db.refresh(m)
+    return _payload(m, user)
 
 
 # --- Sharing a model (users / projects) -----------------------------

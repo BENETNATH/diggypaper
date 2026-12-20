@@ -400,10 +400,18 @@ def test_model_registry_columns():
         "api_key_enc",
         "api_key_hash",
         "owner_id",
+        # soft delete (spec 2026-12-20-corbeille-commune §1)
+        "deleted_at",
+        "deleted_by",
     }
     assert c["id"].primary_key
     assert c["name"].unique
     assert not c["name"].nullable
+    # R12 : nullable sans server_default — les modèles existants restent actifs
+    assert c["deleted_at"].nullable and c["deleted_at"].server_default is None
+    assert c["deleted_by"].nullable
+    assert fk(c["deleted_by"]).column is User.__table__.c.id
+    assert fk(c["deleted_by"]).ondelete == "SET NULL"
     assert _enums(c["backend_type"]) == [
         "OLLAMA",
         "LLAMA_CPP",
@@ -444,6 +452,9 @@ def test_benchmark_runs_columns():
         "status",
         "created_at",
         "created_by",
+        # soft delete (spec 2026-12-20-corbeille-commune §1)
+        "deleted_at",
+        "deleted_by",
     }
     assert c["id"].primary_key
     assert fk(c["project_id"]).column is Project.__table__.c.id
@@ -451,6 +462,10 @@ def test_benchmark_runs_columns():
     assert isinstance(c["created_by"].type, Uuid) and c["created_by"].nullable
     assert fk(c["created_by"]).column is User.__table__.c.id
     assert fk(c["created_by"]).ondelete == "SET NULL"
+    assert c["deleted_at"].nullable and c["deleted_at"].server_default is None
+    assert c["deleted_by"].nullable
+    assert fk(c["deleted_by"]).column is User.__table__.c.id
+    assert fk(c["deleted_by"]).ondelete == "SET NULL"
     assert not c["prompt_template_id"].foreign_keys  # spec : UUID simple, pas de FK
     assert isinstance(c["models_tested"].type, JSON)
     assert _enums(c["status"]) == ["PENDING", "RUNNING", "COMPLETED", "FAILED", "PAUSED"]
@@ -531,6 +546,9 @@ def test_gold_articles_columns():
         "search_id",
         "source_annotation_id",
         "added_by",
+        # soft delete (spec 2026-12-20-corbeille-commune §1)
+        "deleted_at",
+        "deleted_by",
     }
     assert c["id"].primary_key
     assert fk(c["project_id"]).column is Project.__table__.c.id
@@ -539,6 +557,18 @@ def test_gold_articles_columns():
     assert fk(c["article_id"]).ondelete == "CASCADE"
     assert isinstance(c["ground_truth_json"].type, JSON)
     assert not c["ground_truth_json"].nullable
+    assert c["deleted_at"].nullable and c["deleted_at"].server_default is None
+    assert c["deleted_by"].nullable
+    assert fk(c["deleted_by"]).column is User.__table__.c.id
+    assert fk(c["deleted_by"]).ondelete == "SET NULL"
+    # R7 : l'unicité (search_id, article_id) est un index PARTIEL — un gold
+    # soft-deleted n'occupe plus la contrainte (probe comportementale côté API)
+    idx = {i.name: i for i in GoldArticle.__table__.indexes}[  # ty: ignore[missing-attribute] — Table.indexes absent des stubs ty
+        "uq_gold_articles_search_article"
+    ]
+    assert idx.unique
+    assert str(idx.dialect_options["postgresql"]["where"]) == "deleted_at IS NULL"
+    assert str(idx.dialect_options["sqlite"]["where"]) == "deleted_at IS NULL"
 
 
 # --- article_predictions ---

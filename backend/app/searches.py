@@ -218,7 +218,9 @@ class ScopedProject:
 async def gold_condition(db: AsyncSession, project: Project, search: Search):
     """References (gold) that hold for this search: those of any project search
     with an identical definition (question + items) — the truth depends on the
-    question, not the run. ``search_id`` NULL = initial search."""
+    question, not the run. ``search_id`` NULL = initial search. Soft-deleted
+    references are invisible everywhere (list, benchmark validation, inference
+    examples — spec 2026-12-20-corbeille-commune R2/R7)."""
     same = select(Search.id).where(
         Search.project_id == project.id, Search.definition_hash == search.definition_hash
     )
@@ -228,4 +230,8 @@ async def gold_condition(db: AsyncSession, project: Project, search: Search):
     initial = await _default_search(db, project)
     if initial is not None and initial.definition_hash == search.definition_hash:
         cond = or_(cond, GoldArticle.search_id.is_(None))
-    return and_(GoldArticle.project_id == project.id, cond)
+    return and_(
+        GoldArticle.project_id == project.id,
+        GoldArticle.deleted_at.is_(None),
+        cond,
+    )

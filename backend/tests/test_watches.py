@@ -395,6 +395,38 @@ async def test_delete_watch_is_soft(client, session, watch_project):
     assert w is not None and w.deleted_at is not None
 
 
+async def test_delete_watch_stamps_deleted_by(client, session, watch_project):
+    """R1 (spec 2026-12-20-corbeille-commune): DELETE estampille aussi deleted_by
+    (« Supprimé par X » dans la corbeille commune)."""
+    project, search, user = watch_project
+    wid = await _make_watch_api(client, project, search)
+    assert (await client.delete(f"/api/v1/projects/{project.id}/watches/{wid}")).status_code == 204
+    w = await session.get(Watch, uuid.UUID(wid))
+    assert w is not None and w.deleted_at is not None and w.deleted_by == user.id
+
+
+async def test_list_deleted_watches_returns_deletedBy(client, session, watch_project):
+    """La corbeille dit qui a supprimé : « full_name or email » ; null pour une ligne
+    estampillée avant l'existence de deleted_by (R12 — pas de backfill)."""
+    project, search, user = watch_project
+    user.full_name = "Alice Lead"
+    await session.commit()
+    wid = await _make_watch_api(client, project, search)
+    await client.delete(f"/api/v1/projects/{project.id}/watches/{wid}")
+    legacy = _watch(project, search, query="legacy")
+    legacy.deleted_at = datetime.now(UTC) - timedelta(days=1)
+    session.add(legacy)
+    await session.commit()
+    items = {
+        i["id"]: i
+        for i in (await client.get(f"/api/v1/projects/{project.id}/watches/deleted")).json()[
+            "items"
+        ]
+    }
+    assert items[wid]["deletedBy"] == "Alice Lead"
+    assert items[str(legacy.id)]["deletedBy"] is None
+
+
 async def test_list_active_excludes_deleted(client, watch_project):
     """R2: the active list never carries soft-deleted watches."""
     project, search, _ = watch_project
