@@ -49,7 +49,7 @@ async def test_invite_admin_ok_email_captured(client, admin_user, mock_mailer, d
     assert len(mock_mailer.sent) == 1
     msg = mock_mailer.sent[0]
     assert msg["to"] == "newbie@lab.fr"
-    assert msg["subject"] == t("en", "invite_subject")
+    assert msg["subject"] == t("fr", "invite_subject")
     assert "/register?token=" in msg["body"]
 
 
@@ -79,7 +79,7 @@ async def test_register_valid_token_creates_user(client, admin_user, mock_mailer
     data = resp.json()
     assert data["email"] == "newbie@lab.fr"
     assert data["role"] == "RESEARCHER"
-    assert data["language_preference"] == "en"
+    assert data["language_preference"] == "fr"
     assert "hashed_password" not in data
 
 
@@ -192,7 +192,7 @@ async def test_login_unknown_email_401(client, do_login):
 async def test_login_first_time_without_consent_403(client, researcher_user, do_login):
     resp = await do_login("researcher@lab.fr", "researcher-pass-123")
     assert resp.status_code == 403
-    assert resp.json()["detail"] == t("en", "consent_required")
+    assert resp.json()["detail"] == t("fr", "consent_required")
     assert "set-cookie" not in resp.headers
 
 

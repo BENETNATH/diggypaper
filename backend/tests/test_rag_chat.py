@@ -1160,7 +1160,7 @@ async def test_chat_results_happy_path(client, session, researcher_user, do_logi
         },
     )
     assert status == 200
-    assert seen["sys"] == t("en", "chat_system_prompt_results")
+    assert seen["sys"] == t("fr", "chat_system_prompt_results")
     assert "Moteur ? : Oui (92 %)" in seen["ctx"]  # rendered response
     assert '"n_results":2' in seen["ctx"]  # lot stats, compact JSON
     assert "[1]" in seen["ctx"]  # a corpus passage, numbered

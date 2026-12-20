@@ -24,16 +24,18 @@ def test_resolve_lang_with_qvalues_and_regions():
 def test_resolve_lang_qvalue_edge_cases():
     # q absent -> 1.0; q=0 -> excluded; unknown code -> ignored; tie -> order of appearance.
     assert resolve_lang("en;q=0.5,fr;q=0.9") == "fr"
-    assert resolve_lang("fr;q=0") == "en"  # q=0 → exclu, fallback en
+    assert resolve_lang("fr;q=0") == "fr"  # q=0 → exclu, fallback défaut d'instance
     assert resolve_lang("xx,en;q=0.3") == "en"  # unknown code ignored
     assert resolve_lang("en;q=0.9,fr;q=0.9") == "en"  # tie → first in order
 
 
-def test_resolve_lang_fallback_en():
-    assert resolve_lang("pt-BR") == "en"
-    assert resolve_lang("xx,yy") == "en"
-    assert resolve_lang(None) == "en"
-    assert resolve_lang("") == "en"
+def test_resolve_lang_falls_back_to_instance_default():
+    # Sans candidat exploitable → défaut d'instance (« fr » par défaut dans le code,
+    # DEFAULT_LANGUAGE non défini ici).
+    assert resolve_lang("pt-BR") == "fr"
+    assert resolve_lang("xx,yy") == "fr"
+    assert resolve_lang(None) == "fr"
+    assert resolve_lang("") == "fr"
 
 
 def test_t_fallback_and_params():

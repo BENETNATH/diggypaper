@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     # First-admin bootstrap (idempotent): if defined and no admin exists, the account
     # is created at startup. Empty = no bootstrap.
     # Default language (fr/en/de/es): emails, new accounts, missing Accept-Language.
-    default_language: str = "en"
+    default_language: str = "fr"
     admin_email: str = ""
     admin_password: str = ""
     # Cap on articles fetched by an import; 0 = unlimited (queries returning more than
