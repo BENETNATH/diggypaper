@@ -147,7 +147,8 @@ describe("watches page", () => {
   });
 
   // spec 2026-12-20-veille-suppression-annulable: le Modal de confirmation est retiré —
-  // la suppression s'exécute immédiatement, l'undo est une ligne inline dans la liste.
+  // la suppression s'exécute immédiatement ; spec 2026-12-21-corbeille : plus
+  // d'UndoRow inline, le feedback visuel vit dans la corbeille de la navbar.
   it("deletes a watch immediately — no confirmation dialog", async () => {
     await renderWith([WATCH]);
     fireEvent.click(screen.getByRole("button", { name: "delete" }));
@@ -155,52 +156,55 @@ describe("watches page", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("shows the inline undo row at the deleted watch's position — persistent, no timer", async () => {
-    const other: api.Watch = { ...WATCH, id: "w2", query: "other query" };
-    await renderWith([WATCH, other]);
-    fireEvent.click(screen.getAllByRole("button", { name: "delete" })[0]);
-    const row = await screen.findByRole("status");
-    expect(row).toHaveTextContent("deleteSuccess");
-    expect(row).toHaveTextContent("PubMed");
-    expect(row).toHaveTextContent("rat phenotyping");
-    // la ligne prend la place de la carte supprimée : AVANT la carte restante
-    const remaining = screen.getByText("other query");
-    expect(row.compareDocumentPosition(remaining) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // R6 : pas de compte à rebours — aucun élément timer, la ligne reste
-    expect(screen.queryByRole("timer")).not.toBeInTheDocument();
-  });
-
-  it("undo restores the watch and reloads the list", async () => {
+  // spec 2026-12-21-corbeille R1/R5 : plus d'UndoRow inline ni de message de
+  // succès — la suppression n'affiche rien sur la page (la corbeille fait foi).
+  it("shows no undo row and no success message after a delete", async () => {
     await renderWith([WATCH]);
     fireEvent.click(screen.getByRole("button", { name: "delete" }));
-    const undo = await screen.findByRole("button", { name: "undo" });
-    fireEvent.click(undo);
-    await waitFor(() => expect(api.restoreWatch).toHaveBeenCalledWith("p1", "w1"));
-    // mount + delete + undo : la liste est rechargée
-    await waitFor(() => expect(api.listWatches).toHaveBeenCalledTimes(3));
-    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+    await waitFor(() => expect(api.deleteWatch).toHaveBeenCalledWith("p1", "w1"));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText("deleteSuccess")).not.toBeInTheDocument();
   });
 
-  it("a second delete replaces the single undo slot (R6)", async () => {
+  // MD-1 : l'annulation inline disparaît — elle se fait uniquement depuis le
+  // panneau Corbeille ; la page ne restaure plus elle-même.
+  it("offers no inline undo — the page never restores (the trash panel does)", async () => {
+    await renderWith([WATCH]);
+    fireEvent.click(screen.getByRole("button", { name: "delete" }));
+    await waitFor(() => expect(api.deleteWatch).toHaveBeenCalledWith("p1", "w1"));
+    expect(screen.queryByRole("button", { name: "undo" })).not.toBeInTheDocument();
+    expect(api.restoreWatch).not.toHaveBeenCalled();
+  });
+
+  // R2 : chaque suppression annonce son propre nom dans l'événement corbeille
+  // (pop + annonce sr-only dans le menu navbar).
+  it("announces each deletion with its own label", async () => {
     const other: api.Watch = { ...WATCH, id: "w2", query: "second query" };
     (api.listWatches as jest.Mock)
       .mockResolvedValueOnce([WATCH, other])
       .mockResolvedValueOnce([other])
       .mockResolvedValueOnce([]);
+    const seen: TrashChange[] = [];
+    const on = (e: Event) => seen.push((e as CustomEvent<TrashChange>).detail);
+    window.addEventListener(TRASH_EVENT_NAME, on);
     render(<WatchesPage />);
     await screen.findByRole("heading", { name: "title" });
     fireEvent.click(screen.getAllByRole("button", { name: "delete" })[0]);
-    const first = await screen.findByRole("status");
-    expect(first).toHaveTextContent("rat phenotyping");
+    await waitFor(() =>
+      expect(seen).toEqual([{ type: "watches", source: "page", label: "PubMed – rat phenotyping" }])
+    );
     // attendre que la liste se réduise à la carte restante avant le deuxième delete
     await waitFor(() =>
       expect(screen.getAllByRole("button", { name: "delete" })).toHaveLength(1)
     );
     fireEvent.click(screen.getByRole("button", { name: "delete" }));
-    // la ligne est le même slot : son CONTENU passe à la deuxième veille (R6)
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("second query"));
-    expect(screen.getAllByRole("status")).toHaveLength(1); // un seul slot
-    expect(screen.getByRole("status")).not.toHaveTextContent("rat phenotyping");
+    await waitFor(() =>
+      expect(seen).toEqual([
+        { type: "watches", source: "page", label: "PubMed – rat phenotyping" },
+        { type: "watches", source: "page", label: "PubMed – second query" },
+      ])
+    );
+    window.removeEventListener(TRASH_EVENT_NAME, on);
   });
 
   // spec 2026-12-20-corbeille §9 (run 4) : le panneau Corbeille quitte la tête de
@@ -238,7 +242,7 @@ describe("watches page", () => {
     window.addEventListener(TRASH_EVENT_NAME, on);
     fireEvent.click(screen.getByRole("button", { name: "delete" }));
     await waitFor(() =>
-      expect(seen).toEqual([{ type: "watches", source: "page" }])
+      expect(seen).toEqual([{ type: "watches", source: "page", label: "PubMed – rat phenotyping" }])
     );
     window.removeEventListener(TRASH_EVENT_NAME, on);
   });

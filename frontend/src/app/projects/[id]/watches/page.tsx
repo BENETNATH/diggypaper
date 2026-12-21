@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import {
@@ -10,7 +10,6 @@ import {
   deleteWatch,
   errorKey,
   listWatches,
-  restoreWatch,
   runWatch,
   updateWatch,
 } from "@/lib/api";
@@ -21,7 +20,6 @@ import { RequireAuth } from "@/components/RequireAuth";
 import { Button } from "@/components/ui/Button";
 import { EmptyState, ErrorBanner, Skeleton } from "@/components/ui/Feedback";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/Field";
-import { UndoRow } from "@/components/UndoRow";
 import { notifyTrashChanged, useTrashChanged } from "@/lib/trashEvents";
 import CriteriaBuilder from "./CriteriaBuilder";
 
@@ -166,9 +164,6 @@ function PauseIcon() {
     </svg>
   );
 }
-
-/** Ligne d'annulation inline : composant partagé UndoRow (spec 2026-12-20 R10 —
- * même composant/animation que modèles, gold et benchmarks). */
 
 function WatchCard({
   watch,
@@ -406,15 +401,6 @@ function WatchesContent() {
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
-  // Soft delete (spec 2026-12-20) : la suppression s'exécute immédiatement — un seul
-  // slot d'annulation inline (R6 : pas de timer, la corbeille fait le filet) remplace
-  // le Modal de confirmation (audit 2026-11-10 P3-14 surpassé par la convention).
-  const [undo, setUndo] = useState<{
-    id: string;
-    sourceName: string;
-    query: string;
-    index: number;
-  } | null>(null);
 
   const load = useCallback(() => {
     return listWatches(projectId)
@@ -466,47 +452,32 @@ function WatchesContent() {
     }
   }
 
-  /** Échec delete/restore : le détail API connu garde sa traduction (toError), sinon
-   * le message dédié (spec §6) — le banner existant n'est jamais silencieux (R6). */
+  /** Échec delete : le détail API connu garde sa traduction (toError), sinon le
+   *  message dédié (spec §6) — le banner existant n'est jamais silencieux. */
   function failMessage(err: unknown, fallback: string): string {
     const detail = err instanceof Error ? err.message : "";
     return errorKey(detail) ? toError(err) : fallback;
   }
 
+  /** Soft delete direct (spec 2026-12-21-corbeille R1/R2) : l'API + le reload
+   *  subsistent ; le nom affiché de la veille voyage dans l'événement corbeille
+   *  (pop + annonce sr-only dans le menu navbar). Plus d'UndoRow inline (MD-1). */
   async function handleDelete(id: string) {
-    const list = watches ?? [];
-    const index = list.findIndex((w) => w.id === id);
-    if (index < 0) return;
-    const target = list[index];
+    const target = (watches ?? []).find((w) => w.id === id);
+    if (!target) return;
     setBusy(`del:${id}`);
     setError(null);
     try {
       await deleteWatch(projectId, id);
-      // la ligne prend la place de la carte supprimée et reste jusqu'à Annuler
-      // ou au rechargement de page (R6 — la corbeille fait foi).
-      setUndo({ id, sourceName: target.source_name, query: target.query, index });
       // le badge du menu corbeille de la navbar se resynchronise (§9)
-      notifyTrashChanged({ type: "watches", source: "page" });
+      notifyTrashChanged({
+        type: "watches",
+        source: "page",
+        label: `${target.source_name} – ${target.query}`,
+      });
       await load();
     } catch (err) {
       setError(failMessage(err, t("deleteFailed")));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  /** Annulation de la ligne inline : la veille revient dans la liste (R6). */
-  async function restore(id: string) {
-    setBusy(`restore:${id}`);
-    setError(null);
-    try {
-      await restoreWatch(projectId, id);
-      // la réapparition de la veille est le feedback de succès (R6 — pas de message superflu)
-      setUndo((u) => (u?.id === id ? null : u));
-      notifyTrashChanged({ type: "watches", source: "page" });
-      await load();
-    } catch (err) {
-      setError(failMessage(err, t("restoreFailed")));
     } finally {
       setBusy(null);
     }
@@ -542,40 +513,20 @@ function WatchesContent() {
         />
       )}
 
-      {watches.length === 0 && !undo ? (
+      {watches.length === 0 ? (
         <EmptyState title={t("empty")} hint={t("emptyHint")} />
       ) : (
         <div className="flex flex-col gap-3">
-          {watches.map((w, i) => (
-            <Fragment key={w.id}>
-              {undo?.index === i && (
-                <UndoRow
-                  title={t("deleteSuccess")}
-                  detail={`${undo.sourceName} – ${undo.query}`}
-                  busy={busy === `restore:${undo.id}`}
-                  onUndo={() => void restore(undo.id)}
-                  undoLabel={t("undo")}
-                />
-              )}
-              <WatchCard
-                watch={w}
-                busy={busy}
-                onToggle={(id) => void handleToggle(id)}
-                onRun={(id) => void handleRun(id)}
-                onDelete={(id) => void handleDelete(id)}
-              />
-            </Fragment>
-          ))}
-          {/* veille supprimée en fin de liste : la ligne prend sa place après les cartes */}
-          {undo && undo.index >= watches.length && (
-            <UndoRow
-              title={t("deleteSuccess")}
-              detail={`${undo.sourceName} – ${undo.query}`}
-              busy={busy === `restore:${undo.id}`}
-              onUndo={() => void restore(undo.id)}
-              undoLabel={t("undo")}
+          {watches.map((w) => (
+            <WatchCard
+              key={w.id}
+              watch={w}
+              busy={busy}
+              onToggle={(id) => void handleToggle(id)}
+              onRun={(id) => void handleRun(id)}
+              onDelete={(id) => void handleDelete(id)}
             />
-          )}
+          ))}
         </div>
       )}
     </div>

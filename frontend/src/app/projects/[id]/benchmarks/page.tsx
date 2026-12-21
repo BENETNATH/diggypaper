@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -10,8 +10,6 @@ import {
   listModelsFull,
   cancelBenchmark,
   deleteBenchmark,
-  restoreBenchmark,
-  errorKey,
   pauseBenchmark,
   resumeBenchmark,
   rerunBenchmark,
@@ -32,7 +30,6 @@ import { AgreementPanel } from "@/components/AgreementPanel";
 import { RequireAuth } from "@/components/RequireAuth";
 import { Button } from "@/components/ui/Button";
 import { Skeleton, ErrorBanner, EmptyState } from "@/components/ui/Feedback";
-import { UndoRow } from "@/components/UndoRow";
 import { notifyTrashChanged } from "@/lib/trashEvents";
 import { Modal } from "@/components/ui/Modal";
 
@@ -40,7 +37,6 @@ function BenchmarksContent() {
   const t = useTranslations("benchmarks");
   const tp = useTranslations("project");
   const tc = useTranslations("common");
-  const tt = useTranslations("trash");
   const toError = useApiError();
   const { user } = useAuth();
   const projectId = useParams<{ id: string }>().id;
@@ -94,10 +90,10 @@ function BenchmarksContent() {
 
   // spec 2026-12-20-corbeille §5 : l'ARRÊT confirme encore par la Modal (il stoppe
   // un travail en cours) ; la SUPPRESSION d'un run terminé est directe (soft
-  // delete) + ligne d'undo animée — le Modal de confirmation est retiré.
+  // delete) — spec 2026-12-21-corbeille R1 : plus d'UndoRow inline, le feedback
+  // visuel vit dans la corbeille de la navbar.
   const [stopTarget, setStopTarget] = useState<string | null>(null);
   const [stopBusy, setStopBusy] = useState(false);
-  const [undo, setUndo] = useState<{ id: string; index: number; detail?: string } | null>(null);
   const [delBusy, setDelBusy] = useState(false);
   async function handleStop(runId: string) {
     setStopTarget(runId);
@@ -128,43 +124,27 @@ function BenchmarksContent() {
       setPauseBusy(false);
     }
   }
+  /** Soft delete direct (spec 2026-12-21-corbeille R1/R2) : l'API + le reload
+   *  subsistent ; le nom affiché du run (date de création — celui que montrait
+   *  l'UndoRow) voyage dans l'événement corbeille (pop + annonce sr-only). */
   async function handleDelete(runId: string) {
     if (delBusy) return;
     const orderedRuns = [...(runs ?? [])].reverse(); // newest first, comme la liste
-    const index = orderedRuns.findIndex((r) => r.id === runId);
-    if (index < 0) return;
-    const run = orderedRuns[index];
+    const run = orderedRuns.find((r) => r.id === runId);
+    if (!run) return;
     setDelBusy(true);
     setError(null);
     try {
       await deleteBenchmark(projectId, runId);
-      setUndo({
-        id: runId,
-        index,
-        detail: run.created_at ? new Date(run.created_at).toLocaleString() : undefined,
-      });
       // le badge du menu corbeille de la navbar se resynchronise (spec §9)
-      notifyTrashChanged({ type: "benchmarks", source: "page" });
+      notifyTrashChanged({
+        type: "benchmarks",
+        source: "page",
+        label: run.created_at ? new Date(run.created_at).toLocaleString() : undefined,
+      });
       await load();
     } catch (err) {
       setError(toError(err));
-    } finally {
-      setDelBusy(false);
-    }
-  }
-
-  async function undoDelete() {
-    if (!undo) return;
-    setDelBusy(true);
-    setError(null);
-    try {
-      await restoreBenchmark(projectId, undo.id);
-      setUndo(null);
-      notifyTrashChanged({ type: "benchmarks", source: "page" });
-      await load();
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : "";
-      setError(errorKey(detail) ? toError(err) : tt("restoreFailed"));
     } finally {
       setDelBusy(false);
     }
@@ -275,48 +255,28 @@ function BenchmarksContent() {
         />
       )}
 
-      {ordered.length === 0 && !undo ? (
+      {ordered.length === 0 ? (
         <EmptyState title={t("empty")} hint={t("emptyHint")} />
       ) : (
         <div className="flex flex-col gap-3">
-          {ordered.map((run, i) => (
-            <Fragment key={run.id}>
-              {undo && undo.index === i && (
-                <UndoRow
-                  title={t("deleted")}
-                  detail={undo.detail}
-                  busy={delBusy}
-                  onUndo={() => void undoDelete()}
-                  undoLabel={tc("undo")}
-                />
-              )}
-              <BenchmarkRunCard
-                projectId={projectId}
-                run={run}
-                search={currentSearch(searches, run.search_id ?? undefined)}
-                analysisSearchId={searchId}
-                onStop={(id) => void handleStop(id)}
-                onDelete={(id) => void handleDelete(id)}
-                onRerun={(id) => void handleRerun(id)}
-                onRetryErrors={(id) => void handleRetryErrors(id)}
-                isLead={isLead}
-                onPause={(id) => void handlePauseRun(id)}
-                onResume={(id) => void handleResumeRun(id)}
-                pauseBusy={pauseBusy}
-                defaultOpen={run.id === runParam}
-              />
-            </Fragment>
-          ))}
-          {/* run supprimé en fin de liste : la ligne d'undo prend sa place */}
-          {undo && undo.index >= ordered.length && (
-            <UndoRow
-              title={t("deleted")}
-              detail={undo.detail}
-              busy={delBusy}
-              onUndo={() => void undoDelete()}
-              undoLabel={tc("undo")}
+          {ordered.map((run) => (
+            <BenchmarkRunCard
+              key={run.id}
+              projectId={projectId}
+              run={run}
+              search={currentSearch(searches, run.search_id ?? undefined)}
+              analysisSearchId={searchId}
+              onStop={(id) => void handleStop(id)}
+              onDelete={(id) => void handleDelete(id)}
+              onRerun={(id) => void handleRerun(id)}
+              onRetryErrors={(id) => void handleRetryErrors(id)}
+              isLead={isLead}
+              onPause={(id) => void handlePauseRun(id)}
+              onResume={(id) => void handleResumeRun(id)}
+              pauseBusy={pauseBusy}
+              defaultOpen={run.id === runParam}
             />
-          )}
+          ))}
         </div>
       )}
 

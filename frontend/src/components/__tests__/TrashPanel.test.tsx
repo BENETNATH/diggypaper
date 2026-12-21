@@ -1,12 +1,15 @@
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
 import * as api from "@/lib/api";
 import { TrashPanel } from "@/components/TrashPanel";
 import { TRASH_EVENT_NAME, TrashChange, notifyTrashChanged } from "@/lib/trashEvents";
 
 // i18n keys returned as-is: the tests do not depend on the message files.
 // Le label dynamique de l'icône vaut donc "iconEmpty" (0) / "iconCount" (> 0).
+// Exception movedToTrash (spec 2026-12-21-corbeille R4) : le label interpolé est
+// vérifiable → le mock rend « movedToTrash:<label> » pour cette clé uniquement.
 jest.mock("next-intl", () => {
-  const t = (key: string) => key;
+  const t = (key: string, params?: Record<string, unknown>) =>
+    key === "movedToTrash" ? `movedToTrash:${String(params?.label ?? "")}` : key;
   return { useLocale: () => "fr", useTranslations: () => t };
 });
 
@@ -243,5 +246,100 @@ describe("TrashPanel — déroulé navbar (spec 2026-12-20-corbeille §9)", () =
     fireEvent.mouseDown(screen.getByRole("searchbox"));
     expect(iconButton()).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("hint")).toBeInTheDocument();
+  });
+});
+
+// spec 2026-12-21-corbeille R3/R4 : à chaque suppression annoncée par une page
+// (source "page"), l'icône corbeille poppe one-shot (~350 ms — classe CSS retirée
+// à ~400 ms, le badge enfant suit la transformation) et le nom est annoncé dans
+// une région sr-only aria-live (effacée ~1 s pour la ré-annonce). Le restore du
+// panneau (source "navbar") ne poppe pas ; prefers-reduced-motion → aucune classe
+// (le badge se met à jour via le reload existant).
+describe("TrashPanel — pop + annonce à la suppression (spec 2026-12-21-corbeille)", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    delete (window as any).matchMedia;
+  });
+
+  /** Render + flush the initial listTrash promise (microtasks resolve under fake timers). */
+  async function renderFlushed(items: api.TrashItem[]) {
+    mockTrash(items);
+    render(<TrashPanel />);
+    await act(async () => {});
+  }
+
+  /** Contenu de la région sr-only aria-live (null quand aucune annonce). */
+  function announceText() {
+    return screen.queryByText(/movedToTrash/)?.textContent ?? null;
+  }
+
+  it("pops the icon on a page deletion and removes the class after ~400 ms", async () => {
+    await renderFlushed([]);
+    // async act: also flushes the reload() promise triggered by the handler
+    await act(async () => {
+      notifyTrashChanged({ type: "watches", source: "page", label: "PubMed — rat phenotyping" });
+    });
+    expect(iconButton()).toHaveClass("trash-pop");
+    act(() => {
+      jest.advanceTimersByTime(400);
+    });
+    expect(iconButton()).not.toHaveClass("trash-pop");
+  });
+
+  it("does not pop on a navbar restore (the badge decrements soberly)", async () => {
+    await renderFlushed([]);
+    await act(async () => {
+      notifyTrashChanged({ type: "watches", source: "navbar" });
+    });
+    expect(iconButton()).not.toHaveClass("trash-pop");
+  });
+
+  it("adds no animation class under prefers-reduced-motion (announcement still made)", async () => {
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: jest.fn().mockReturnValue({ matches: true, addEventListener: jest.fn(), removeEventListener: jest.fn() }),
+    });
+    await renderFlushed([]);
+    await act(async () => {
+      notifyTrashChanged({ type: "models", source: "page", label: "qwen2.5:3b" });
+    });
+    expect(iconButton()).not.toHaveClass("trash-pop");
+    expect(announceText()).toBe("movedToTrash:qwen2.5:3b");
+  });
+
+  it("announces the deleted label in the sr-only live region, cleared ~1 s later", async () => {
+    await renderFlushed([]);
+    expect(announceText()).toBeNull();
+    await act(async () => {
+      notifyTrashChanged({ type: "watches", source: "page", label: "PubMed — rat phenotyping" });
+    });
+    expect(announceText()).toBe("movedToTrash:PubMed — rat phenotyping");
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(announceText()).toBeNull();
+  });
+
+  it("re-announces the same label deleted twice in a row (clear + reset)", async () => {
+    await renderFlushed([]);
+    await act(async () => {
+      notifyTrashChanged({ type: "models", source: "page", label: "qwen2.5:3b" });
+    });
+    expect(announceText()).toBe("movedToTrash:qwen2.5:3b");
+    // le clear ~1 s rend la région vide → la ré-annonce du même nom est possible
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(announceText()).toBeNull();
+    await act(async () => {
+      notifyTrashChanged({ type: "models", source: "page", label: "qwen2.5:3b" });
+    });
+    expect(announceText()).toBe("movedToTrash:qwen2.5:3b");
   });
 });

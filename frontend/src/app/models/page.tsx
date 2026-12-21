@@ -1,12 +1,10 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import {
   listModelsFull,
   deleteModel,
-  restoreModel,
-  errorKey,
   listOllama,
   pullOllama,
   getModelCapabilities,
@@ -27,7 +25,6 @@ import { HfSearch } from "@/components/HfSearch";
 import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Field";
 import { Card, Badge } from "@/components/ui/Card";
-import { UndoRow } from "@/components/UndoRow";
 import { modelErrorMessage } from "@/lib/modelError";
 import { notifyTrashChanged } from "@/lib/trashEvents";
 import { ErrorBanner, EmptyState, Skeleton, ProgressBar } from "@/components/ui/Feedback";
@@ -36,13 +33,10 @@ type Pull = PullState & { name?: string };
 
 function ModelsContent() {
   const t = useTranslations("models");
-  const tc = useTranslations("common");
-  const tt = useTranslations("trash");
   const isAdmin = useAuth().user?.role === "ADMIN";
-  // spec 2026-12-20-corbeille §5 : suppression directe (soft delete) + ligne
-  // d'undo animée — le Modal de confirmation est retiré (la corbeille 30 j fait
-  // le filet, comme pour les veilles).
-  const [undo, setUndo] = useState<{ id: string; name: string; index: number } | null>(null);
+  // spec 2026-12-21-corbeille R1 : la suppression est directe (soft delete) —
+  // plus d'UndoRow inline (arbitrage user 2026-12-21), le feedback visuel vit
+  // dans la corbeille de la navbar (pop + badge + annonce sr-only).
   const [delBusy, setDelBusy] = useState(false);
   const [sharing, setSharing] = useState<string | null>(null);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
@@ -117,38 +111,20 @@ function ModelsContent() {
     }
   }
 
-  /** Soft delete direct (spec 2026-12-20-corbeille R1) : la ligne d'undo prend la
-   * place du modèle supprimé ; « Annuler » restaure (R3). */
+  /** Soft delete direct (spec 2026-12-21-corbeille R1/R2) : l'API + le reload
+   *  subsistent ; le nom du modèle voyage dans l'événement corbeille (pop +
+   *  annonce sr-only dans le menu navbar). */
   async function handleDelete(m: ModelInfo) {
     if (delBusy) return;
-    const index = (models ?? []).findIndex((x) => x.id === m.id);
     setDelBusy(true);
     setError(null);
     try {
       await deleteModel(m.id);
-      setUndo({ id: m.id, name: m.name, index });
       // le badge du menu corbeille de la navbar se resynchronise (spec §9)
-      notifyTrashChanged({ type: "models", source: "page" });
+      notifyTrashChanged({ type: "models", source: "page", label: m.name });
       await load();
     } catch (e) {
       setError(e instanceof Error ? modelErrorMessage(e.message, t) : "error");
-    } finally {
-      setDelBusy(false);
-    }
-  }
-
-  async function undoDelete() {
-    if (!undo) return;
-    setDelBusy(true);
-    setError(null);
-    try {
-      await restoreModel(undo.id);
-      setUndo(null);
-      notifyTrashChanged({ type: "models", source: "page" });
-      await load();
-    } catch (e) {
-      const detail = e instanceof Error ? e.message : "";
-      setError(errorKey(detail) ? modelErrorMessage(detail, t) : tt("restoreFailed"));
     } finally {
       setDelBusy(false);
     }
@@ -270,101 +246,76 @@ function ModelsContent() {
       <Card title={t("installedTitle")}>
         {models === null ? (
           <Skeleton rows={2} height="h-10" />
-        ) : models.length === 0 && !undo && modelsTotal > 0 ? (
+        ) : models.length === 0 && modelsTotal > 0 ? (
           // spec 2026-12-04: S1 — tested BEFORE the "detected" state: models exist on
           // the server, none is shared with this account (the add form stays below).
           <EmptyState title={t("emptyAccessTitle")} hint={t("emptyAccessHint")} />
-        ) : models.length === 0 && !undo && detected.length === 0 ? (
+        ) : models.length === 0 && detected.length === 0 ? (
           <EmptyState
             title={t("empty")}
             hint={caps?.ollama.mode === "off" ? t("emptyHintOff") : t("emptyHint")}
           />
         ) : (
           <ul className="divide-y divide-border">
-            {models.map((m, i) => (
-              <Fragment key={m.id}>
-                {undo?.index === i && (
-                  <li className="py-3">
-                    <UndoRow
-                      title={t("deleted")}
-                      detail={undo.name}
-                      busy={delBusy}
-                      onUndo={() => void undoDelete()}
-                      undoLabel={tc("undo")}
-                    />
-                  </li>
-                )}
-                <li className="flex flex-wrap items-center justify-between gap-3 py-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-foreground">{m.name}</span>
-                      <Badge color={m.mine ? "green" : m.internal ? "blue" : "gray"}>
-                        {m.mine ? t("ownMine") : m.internal ? t("internal") : t("external")}
-                      </Badge>
-                      {caps?.ollama.mode === "off" && m.backend_type === "OLLAMA" && (
-                        <Badge color="gray">{t("offBadge")}</Badge>
-                      )}
-                    </div>
-                    <div className="truncate font-mono text-xs text-muted">
-                      {m.model_identifier}
-                      {m.endpoint ? ` · ${m.endpoint}` : ""}
-                      {m.ram_usage_mb ? ` · ${m.ram_usage_mb} MB` : ""}
-                    </div>
-                    {typeof modelTests[m.id] === "object" && (
-                      (modelTests[m.id] as { ok: boolean; error?: string }).ok ? (
-                        <div className="mt-1 text-xs font-medium text-success">
-                          ✓ {t("testOk")}
-                        </div>
-                      ) : (
-                        <div className="mt-1 text-xs font-medium text-danger">
-                          ✗ {t("testError")} {modelErrorMessage((modelTests[m.id] as { error?: string }).error ?? "?", t)}
-                        </div>
-                      )
+            {models.map((m) => (
+              <li key={m.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-foreground">{m.name}</span>
+                    <Badge color={m.mine ? "green" : m.internal ? "blue" : "gray"}>
+                      {m.mine ? t("ownMine") : m.internal ? t("internal") : t("external")}
+                    </Badge>
+                    {caps?.ollama.mode === "off" && m.backend_type === "OLLAMA" && (
+                      <Badge color="gray">{t("offBadge")}</Badge>
                     )}
                   </div>
-                  {(isAdmin || m.mine) && (
-                    <div className="flex shrink-0 gap-1">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={modelTests[m.id] === "running"}
-                        onClick={() => void testInstalled(m.id)}
-                      >
-                        {modelTests[m.id] === "running" ? t("testRunning") : t("testModel")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        aria-expanded={sharing === m.id}
-                        onClick={() => setSharing(sharing === m.id ? null : m.id)}
-                      >
-                        {sharing === m.id ? t("shareClose") : t("share")}
-                      </Button>
-                      <Button size="sm" variant="ghost" disabled={delBusy} onClick={() => void handleDelete(m)}>
-                        {t("delete")}
-                      </Button>
-                    </div>
+                  <div className="truncate font-mono text-xs text-muted">
+                    {m.model_identifier}
+                    {m.endpoint ? ` · ${m.endpoint}` : ""}
+                    {m.ram_usage_mb ? ` · ${m.ram_usage_mb} MB` : ""}
+                  </div>
+                  {typeof modelTests[m.id] === "object" && (
+                    (modelTests[m.id] as { ok: boolean; error?: string }).ok ? (
+                      <div className="mt-1 text-xs font-medium text-success">
+                        ✓ {t("testOk")}
+                      </div>
+                    ) : (
+                      <div className="mt-1 text-xs font-medium text-danger">
+                        ✗ {t("testError")} {modelErrorMessage((modelTests[m.id] as { error?: string }).error ?? "?", t)}
+                      </div>
+                    )
                   )}
-                  {sharing === m.id && (
-                    <div className="basis-full">
-                      <ModelSharing modelId={m.id} />
-                    </div>
-                  )}
-                </li>
-              </Fragment>
-            ))}
-            {/* modèle supprimé en fin de liste : la ligne d'undo prend sa place */}
-            {undo && undo.index >= models.length && (
-              <li className="py-3">
-                <UndoRow
-                  title={t("deleted")}
-                  detail={undo.name}
-                  busy={delBusy}
-                  onUndo={() => void undoDelete()}
-                  undoLabel={tc("undo")}
-                />
+                </div>
+                {(isAdmin || m.mine) && (
+                  <div className="flex shrink-0 gap-1">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={modelTests[m.id] === "running"}
+                      onClick={() => void testInstalled(m.id)}
+                    >
+                      {modelTests[m.id] === "running" ? t("testRunning") : t("testModel")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      aria-expanded={sharing === m.id}
+                      onClick={() => setSharing(sharing === m.id ? null : m.id)}
+                    >
+                      {sharing === m.id ? t("shareClose") : t("share")}
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={delBusy} onClick={() => void handleDelete(m)}>
+                      {t("delete")}
+                    </Button>
+                  </div>
+                )}
+                {sharing === m.id && (
+                  <div className="basis-full">
+                    <ModelSharing modelId={m.id} />
+                  </div>
+                )}
               </li>
-            )}
+            ))}
             {detected.map((o) => (
               <li key={o.name} className="flex items-center justify-between gap-3 py-3">
                 <div className="min-w-0">

@@ -17,6 +17,10 @@ export const TRASH_EVENT_NAME = TRASH_EVENT;
 export interface TrashChange {
   type: TrashItem["type"];
   source: "page" | "navbar";
+  /** Display name of the deleted item (spec 2026-12-21-corbeille R2) — carried
+   *  by deletion announcements so the trash icon can pop + announce it.
+   *  Optional: emitters without a name (panel restore) stay valid. */
+  label?: string;
 }
 
 /** Annonce un changement de la corbeille aux abonnés montés. */
@@ -26,8 +30,10 @@ export function notifyTrashChanged(change: TrashChange): void {
 
 /** S'abonne aux changements de corbeille filtrés par `want`. Identités de
  *  `want`/`handler` libres (ref mise à jour dans un effet : pas de
- *  ré-abonnement à chaque rendu, pas de closure obsolète). */
-export function useTrashChanged(want: (c: TrashChange) => boolean, handler: () => void): void {
+ *  ré-abonnement à chaque rendu, pas de closure obsolète). Le handler reçoit
+ *  le détail de l'événement (spec 2026-12-21-corbeille R3 : le pop de
+ *  l'icône a besoin de `source`/`label`). */
+export function useTrashChanged(want: (c: TrashChange) => boolean, handler: (c: TrashChange) => void): void {
   const ref = useRef({ want, handler });
   useEffect(() => {
     ref.current = { want, handler };
@@ -35,7 +41,7 @@ export function useTrashChanged(want: (c: TrashChange) => boolean, handler: () =
   useEffect(() => {
     const on = (e: Event) => {
       const detail = (e as CustomEvent<TrashChange>).detail;
-      if (detail && ref.current.want(detail)) ref.current.handler();
+      if (detail && ref.current.want(detail)) ref.current.handler(detail);
     };
     window.addEventListener(TRASH_EVENT, on);
     return () => window.removeEventListener(TRASH_EVENT, on);

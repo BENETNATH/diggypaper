@@ -12,6 +12,7 @@ import {
   restoreWatch,
 } from "@/lib/api";
 import { useApiError } from "@/lib/errorMsg";
+import { prefersReducedMotion } from "@/lib/motion";
 import { notifyTrashChanged, useTrashChanged } from "@/lib/trashEvents";
 import { Button } from "@/components/ui/Button";
 
@@ -85,6 +86,11 @@ export function TrashPanel() {
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // spec 2026-12-21-corbeille R3/R4 : pop one-shot de l'icône + annonce sr-only
+  // à chaque suppression annoncée par une page (source "page").
+  const [movedLabel, setMovedLabel] = useState<string | null>(null);
+  const popTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const announceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -104,7 +110,28 @@ export function TrashPanel() {
 
   // Une suppression / annulation sur une page, ou un restore depuis ce menu,
   // resynchronise badge + items (le menu émet aussi : son écouteur recharge).
-  useTrashChanged(() => true, reload);
+  // En plus, une suppression annoncée par une page (source "page" — après R1 des
+  // pages, plus d'événement "page" pour l'undo : c'est la suppression) poppe
+  // l'icône (~350 ms one-shot, classe retirée à ~400 ms) et annonce le nom
+  // (R3/R4) ; le restore du panneau (source "navbar") ne poppe pas.
+  useTrashChanged(() => true, (c) => {
+    reload();
+    if (c.source !== "page") return;
+    if (c.label) {
+      setMovedLabel(c.label);
+      if (announceTimer.current) clearTimeout(announceTimer.current);
+      // clear ~1 s later so the same label can be announced again (R4)
+      announceTimer.current = setTimeout(() => setMovedLabel(null), 1000);
+    }
+    if (prefersReducedMotion()) return; // aucune classe (R3) — le badge suit le reload
+    const el = buttonRef.current;
+    if (!el) return;
+    el.classList.remove("trash-pop");
+    void el.offsetWidth; // reflow: a second deletion restarts the one-shot animation
+    el.classList.add("trash-pop");
+    if (popTimer.current) clearTimeout(popTimer.current);
+    popTimer.current = setTimeout(() => el.classList.remove("trash-pop"), 400);
+  });
 
   // R6 : filtre client-side — libellé + « supprimé par », sous-chaîne
   // insensible à la casse. Les compteurs (section + badge global) suivent le visible.
@@ -204,6 +231,13 @@ export function TrashPanel() {
           </span>
         )}
       </button>
+
+      {/* SR-only announcement of the deletion (spec 2026-12-21-corbeille R4) —
+          the region stays mounted so aria-live catches it; the label is cleared
+          ~1 s later so a repeated deletion re-announces. */}
+      <span aria-live="polite" className="sr-only">
+        {movedLabel ? t("movedToTrash", { label: movedLabel }) : ""}
+      </span>
 
       {open && (
         <div

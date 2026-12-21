@@ -2,6 +2,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import ModelsPage from "@/app/models/page";
 import * as api from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { TRASH_EVENT_NAME, TrashChange } from "@/lib/trashEvents";
 
 // i18n keys returned as-is: the tests do not depend on the message files.
 jest.mock("next-intl", () => {
@@ -71,10 +72,10 @@ describe("ModelsPage — internal section hidden when Ollama is off", () => {
   });
 });
 
-// spec 2026-12-20-corbeille §5 : la suppression d'un modèle est directe (soft
-// delete) + ligne d'undo inline — le Modal de confirmation est retiré, la
-// corbeille 30 jours fait le filet.
-describe("ModelsPage — delete is direct with an inline undo (spec 2026-12-20)", () => {
+// spec 2026-12-21-corbeille R1/R2/R5 : la suppression d'un modèle est directe —
+// plus d'UndoRow inline ni de message de succès ; le feedback visuel vit dans la
+// corbeille de la navbar (pop + annonce), l'événement portant le nom du modèle.
+describe("ModelsPage — delete is direct, no inline undo (spec 2026-12-21-corbeille)", () => {
   const MODEL: api.ModelInfo = {
     id: "m1",
     name: "qwen2.5:3b",
@@ -98,28 +99,29 @@ describe("ModelsPage — delete is direct with an inline undo (spec 2026-12-20)"
     (api.restoreModel as jest.Mock).mockReset().mockResolvedValue(MODEL);
   });
 
-  it("deletes without a confirmation dialog and shows the undo row", async () => {
+  it("deletes without a confirmation dialog, without an undo row and without a success message", async () => {
     render(<ModelsPage />);
     expect(await screen.findByText("qwen2.5:3b")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "delete" }));
     await waitFor(() => expect(api.deleteModel).toHaveBeenCalledWith("m1"));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    // la ligne d'undo prend la place du modèle supprimé
-    const row = await screen.findByRole("status");
-    expect(row).toHaveTextContent("deleted");
-    expect(row).toHaveTextContent("qwen2.5:3b");
+    // plus d'UndoRow (R1) ni de message de succès (R5) — la corbeille fait foi
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText("deleted")).not.toBeInTheDocument();
   });
 
-  it("undo restores the model", async () => {
-    (api.listModelsFull as jest.Mock)
-      .mockResolvedValueOnce({ items: [MODEL], total: 1 })
-      .mockResolvedValue({ items: [], total: 0 });
+  it("announces the deletion to the trash menu with the model name as label", async () => {
+    const seen: TrashChange[] = [];
+    const on = (e: Event) => seen.push((e as CustomEvent<TrashChange>).detail);
+    window.addEventListener(TRASH_EVENT_NAME, on);
     render(<ModelsPage />);
     expect(await screen.findByText("qwen2.5:3b")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "delete" }));
-    const undo = await screen.findByRole("button", { name: "undo" });
-    fireEvent.click(undo);
-    await waitFor(() => expect(api.restoreModel).toHaveBeenCalledWith("m1"));
-    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(seen).toEqual([{ type: "models", source: "page", label: "qwen2.5:3b" }])
+    );
+    // la page ne restaure plus elle-même (annulation = panneau Corbeille, MD-1)
+    expect(api.restoreModel).not.toHaveBeenCalled();
+    window.removeEventListener(TRASH_EVENT_NAME, on);
   });
 });

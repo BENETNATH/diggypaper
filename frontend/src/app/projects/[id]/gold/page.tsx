@@ -1,10 +1,10 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
-import { ApiError, createSearch, deleteGold, errorKey, getOverview, getProject, goldFromReviews, listGold, restoreGold, GoldArticle, SchemaField } from "@/lib/api";
+import { ApiError, createSearch, deleteGold, getOverview, getProject, goldFromReviews, listGold, GoldArticle, SchemaField } from "@/lib/api";
 import { useApiError } from "@/lib/errorMsg";
 import { useAuth } from "@/lib/auth";
 import { isProjectLead, roleFromList } from "@/lib/role";
@@ -15,7 +15,6 @@ import { RequireAuth } from "@/components/RequireAuth";
 import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Field";
 import { Badge, Card } from "@/components/ui/Card";
-import { UndoRow } from "@/components/UndoRow";
 import { notifyTrashChanged } from "@/lib/trashEvents";
 import { Skeleton, ErrorBanner, EmptyState } from "@/components/ui/Feedback";
 
@@ -42,7 +41,6 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: str
 function GoldContent() {
   const t = useTranslations("gold");
   const tc = useTranslations("common");
-  const tt = useTranslations("trash");
   const ts = useTranslations("searches");
   const ta = useTranslations("articles");
   const tp = useTranslations("project");
@@ -66,9 +64,9 @@ function GoldContent() {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null); // "all" or the id of the current row
-  // spec 2026-12-20-corbeille §5 : retrait direct (soft delete) + ligne d'undo
-  // animée — le Modal de confirmation est retiré (corbeille 30 j = filet).
-  const [undo, setUndo] = useState<{ id: string; title: string; index: number } | null>(null);
+  // spec 2026-12-21-corbeille R1 : retrait direct (soft delete) — plus d'UndoRow
+  // inline (arbitrage user 2026-12-21), le feedback visuel vit dans la corbeille
+  // de la navbar (pop + badge + annonce sr-only).
   // audit 2026-11-10 P2-12: page of the list (client-side, 50/page).
   const [page, setPage] = useState(1);
   // caveman-review 2026-11-10: after a delete `page` may exceed the new total — derive the
@@ -103,7 +101,6 @@ function GoldContent() {
     setPrevSearchKey(searchKey);
     setGold(null);
     setPage(1);
-    setUndo(null); // l'undo portait sur la recherche précédente
   }
 
   useEffect(() => {
@@ -154,38 +151,24 @@ function GoldContent() {
   const refresh = (g: GoldArticle) =>
     act(g.id, () => goldFromReviews(projectId, { articleIds: [g.article_id!], refresh: true }, g.search_id ?? undefined));
 
-  /** Retrait direct (soft delete, spec 2026-12-20 R1) : la ligne d'undo prend la
-   * place de la référence ; « Annuler » restaure (R3, conflit R7 → message dédié). */
+  /** Retrait direct (soft delete, spec 2026-12-21-corbeille R1/R2) : l'API + le
+   *  reload subsistent ; le nom affiché de la référence voyage dans l'événement
+   *  corbeille (pop + annonce sr-only dans le menu navbar). Plus d'UndoRow (MD-1). */
   const remove = async (g: GoldArticle) => {
-    const index = (gold ?? []).findIndex((x) => x.id === g.id);
     setBusy(g.id);
     setError(null);
     setNote(null);
     try {
       await deleteGold(projectId, g.id);
-      setUndo({ id: g.id, title: g.article_title ?? g.article_id ?? "", index });
       // le badge du menu corbeille de la navbar se resynchronise (spec §9)
-      notifyTrashChanged({ type: "gold", source: "page" });
+      notifyTrashChanged({
+        type: "gold",
+        source: "page",
+        label: g.article_title ?? g.article_id ?? "",
+      });
       await load();
     } catch (err) {
       setError(errText(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const undoRemove = async () => {
-    if (!undo) return;
-    setBusy(undo.id);
-    setError(null);
-    try {
-      await restoreGold(projectId, undo.id);
-      setUndo(null);
-      notifyTrashChanged({ type: "gold", source: "page" });
-      await load();
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : "";
-      setError(errorKey(detail) ? errText(err) : tt("restoreFailed"));
     } finally {
       setBusy(null);
     }
@@ -257,7 +240,7 @@ function GoldContent() {
   // Blind sample bounds: the current analysis's lot (no bound until the searches load).
   const blindMax = current?.lot_size ?? undefined;
 
-  // Paginated slice of the list; the undo row is positioned inside it.
+  // Paginated slice of the list (client-side, 50/page).
   const start = (safePage - 1) * GOLD_PAGE;
   const slice = gold.slice(start, safePage * GOLD_PAGE);
 
@@ -319,26 +302,14 @@ function GoldContent() {
         </Card>
       )}
 
-      {gold.length === 0 && !undo ? (
+      {gold.length === 0 ? (
         <EmptyState title={t("empty")} hint={t("emptyHint")} />
       ) : (
         <Card>
           <ul className="divide-y divide-border">
             {/* audit 2026-11-10 P2-12: client-side slice (50/page); stats above keep the total. */}
-            {slice.map((g, i) => (
-              <Fragment key={g.id}>
-                {undo && undo.index - start === i && (
-                  <li className="py-3">
-                    <UndoRow
-                      title={t("deleted")}
-                      detail={undo.title}
-                      busy={busy === undo.id}
-                      onUndo={() => void undoRemove()}
-                      undoLabel={tc("undo")}
-                    />
-                  </li>
-                )}
-                <li className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
+            {slice.map((g) => (
+              <li key={g.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-foreground">{g.article_title ?? g.article_id}</p>
                   <p className="text-xs text-muted">
@@ -404,22 +375,8 @@ function GoldContent() {
                     </Button>
                   )}
                 </div>
-                </li>
-              </Fragment>
-            ))}
-            {/* référence retirée hors de la tranche courante (pagination / clamp) :
-                la ligne d'undo ferme la liste */}
-            {undo && undo.index - start >= slice.length && (
-              <li className="py-3">
-                <UndoRow
-                  title={t("deleted")}
-                  detail={undo.title}
-                  busy={busy === undo.id}
-                  onUndo={() => void undoRemove()}
-                  undoLabel={tc("undo")}
-                />
               </li>
-            )}
+            ))}
           </ul>
         </Card>
       )}

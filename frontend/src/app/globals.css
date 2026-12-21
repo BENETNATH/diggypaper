@@ -243,6 +243,26 @@
       transform: translateY(0);
     }
   }
+  /* One-shot pop of the trash icon on deletion (spec 2026-12-21-corbeille R3,
+     maquette Assoportail R11 état 4) : scale ~350 ms, the badge (child of the
+     button) follows the transform — a single animated element. TrashPanel adds
+     the class on a source:"page" trash event only, never under
+     prefers-reduced-motion (plus the global neutralisation block above), and
+     removes it on a ~400 ms timeout. */
+  .trash-pop {
+    animation: trash-pop 350ms var(--ease-out);
+  }
+  @keyframes trash-pop {
+    0% {
+      transform: scale(1);
+    }
+    40% {
+      transform: scale(1.22);
+    }
+    100% {
+      transform: scale(1);
+    }
+  }
   /* Skeleton (frontend-design-pro : skeleton > spinner) */
   .skeleton {
     position: relative;

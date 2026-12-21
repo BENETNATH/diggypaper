@@ -102,6 +102,35 @@ describe("i18n key parity (4 locales)", () => {
     }
   });
 
+  // spec 2026-12-21-corbeille R4 : l'annonce vocale sr-only de la suppression
+  // (« {label} » déplacé vers la corbeille.) vit dans le namespace trash.
+  it("spec corbeille-effet-suppression: trash.movedToTrash present in the 4 locales", () => {
+    for (const m of [fr, en, de, es]) {
+      expect((m.trash as Record<string, unknown>).movedToTrash).toBeTruthy();
+    }
+  });
+
+  // spec 2026-12-21-corbeille R6: the UndoRow is gone — its keys must not linger.
+  // articles.deleteSuccess and trash.restoreFailed stay (still used).
+  it("spec corbeille-effet-suppression: the UndoRow keys are gone, key by key × 4 locales", () => {
+    const gone: [keyof typeof fr, string][] = [
+      ["models", "deleted"],
+      ["gold", "deleted"],
+      ["benchmarks", "deleted"],
+      ["watches", "deleteSuccess"],
+      ["watches", "undo"],
+      ["watches", "restoreFailed"],
+      ["common", "undo"],
+    ];
+    const still: string[] = [];
+    for (const m of [fr, en, de, es]) {
+      for (const [ns, key] of gone) {
+        if ((m[ns] as Record<string, unknown>)[key] !== undefined) still.push(`${ns}.${key}`);
+      }
+    }
+    expect(still).toEqual([]);
+  });
+
   it("spec analyses-runs-2: the inference fork-409 keys are gone, the run state keys exist, in the 4 locales", () => {
     const all = [fr, en, de, es];
     for (const m of all) {
