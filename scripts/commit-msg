@@ -1,0 +1,16 @@
+#!/bin/sh
+# managed: harness
+# commit-msg — lot H (S1, fin de G2) : chaîne le stage « commit-msg » du
+# framework pre-commit du dépôt s'il a un .pre-commit-config.yaml.
+# core.hooksPath=scripts désactive .git/hooks/ : sans ce chaînage, ses hooks
+# de message (ex. commit-message-claims de preclinilab) ne tourneraient plus.
+# Lanceur : python du .venv du dépôt (comme le hook généré par
+# `pre-commit install`), sinon pre-commit du PATH ; même lanceur que
+# scripts/pre-commit et scripts/pre-push. Sans lanceur : signalé, non bloquant.
+[ -f .pre-commit-config.yaml ] || exit 0
+if [ -x .venv/bin/python3 ] && .venv/bin/python3 -c 'import pre_commit' 2>/dev/null; then
+  exec .venv/bin/python3 -m pre_commit run --hook-stage commit-msg --commit-msg-filename "$1"
+elif command -v pre-commit >/dev/null 2>&1; then
+  exec pre-commit run --hook-stage commit-msg --commit-msg-filename "$1"
+fi
+echo "harness commit-msg : .pre-commit-config.yaml présent mais pre-commit introuvable (.venv ou PATH) — hooks de message du framework NON exécutés" >&2

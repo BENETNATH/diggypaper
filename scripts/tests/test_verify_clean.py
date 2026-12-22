@@ -177,3 +177,60 @@ def test_no_tests_dir_documented(repo):
     data = latest_json(repo)
     assert data["tests"] is None
     assert data["note"]
+
+
+def test_verify_sh_replaces_full_suite(repo):
+    """Lot H (S1) — contrat « suite complète réservée au mainteneur » : un
+    scripts/verify.sh du dépôt REMPLACE entièrement le repli pytest tests/.
+    La « suite complète » (ici un test sentinelle qui échouerait) n'est jamais
+    lancée ; seul le sous-ensemble déclaré (tests/smoke) est mesuré."""
+    (repo / "tests" / "test_full_suite.py").write_text(
+        "def test_reserve_au_mainteneur():\n    assert False, 'suite complète lancée'\n"
+    )
+    (repo / "tests" / "smoke").mkdir()
+    (repo / "tests" / "smoke" / "test_smoke.py").write_text(
+        "def test_smoke():\n    assert True\n"
+    )
+    (repo / "scripts" / "verify.sh").write_text(
+        f'#!/bin/sh\nexec "{sys.executable}" -m pytest -q tests/smoke "$@"\n'
+    )
+    git(repo, "add", "-A", check=True)
+    git(repo, "commit", "-q", "--no-verify", "-m", "test: smoke", check=True)
+    res = run_verify(repo)
+    assert res.returncode == 0, res.stderr
+    data = latest_json(repo)
+    assert data["ok"] is True
+    assert data["tests"] == {"passed": 1, "skipped": 0, "failed": 0}
+
+
+def fake_ruff(path, rc, log):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'#!/bin/sh\necho "$0 $*" >> "{log}"\nexit {rc}\n')
+    path.chmod(0o755)
+
+
+def test_lint_prefers_main_checkout_venv_ruff(repo, tmp_path):
+    """Run 2 lot H : le ruff du .venv du checkout principal (version épinglée
+    par le dépôt) passe avant celui du PATH — un ruff d'une autre version ne
+    doit pas produire de faux échec bloquant (cas preclinilab 0.17.7/0.17.3)."""
+    (repo / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    git(repo, "add", "-A", check=True)
+    git(repo, "commit", "-q", "--no-verify", "-m", "chore: pyproject", check=True)
+    log = tmp_path / "ruff.log"
+    fake_ruff(repo / ".venv" / "bin" / "ruff", 0, log)  # épinglé : propre
+    fake_ruff(tmp_path / "bin" / "ruff", 1, log)  # PATH : autre version, refuse
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    res = subprocess.run(
+        ["sh", "scripts/verify_clean.sh"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert res.returncode == 0, res.stderr
+    data = latest_json(repo)
+    assert data["lint"] == "pass"
+    calls = log.read_text()
+    assert str(repo / ".venv" / "bin" / "ruff") in calls
+    assert str(tmp_path / "bin" / "ruff") not in calls

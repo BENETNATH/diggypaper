@@ -4,11 +4,21 @@
 #
 # Worktree git détaché de HEAD — ou de l'index via `git stash create` si
 # index ≠ HEAD (le test porte sur ce qui va être commité) — puis :
-#   - ruff check + format --check (si pyproject.toml) ;
+#   - ruff check + format --check (si pyproject.toml) — ruff du .venv du
+#     checkout principal s'il existe (version épinglée), sinon du PATH ;
 #   - ty (si pyproject.toml) — PHASE RAPPORT : jamais bloquant ;
 #   - tests : scripts/verify.sh DU DÉPÔT s'il existe (surcharge env/commande,
 #     MD-6), sinon pytest scopé à tests/ s'il existe, sinon absence documentée
 #     (pas d'échec).
+#     Contrat (lot H, S1) — dépôt dont la suite complète est réservée au
+#     mainteneur (ex. preclinilab, ~18 min, base de données) : il DOIT
+#     committer un scripts/verify.sh qui lance son sous-ensemble déclaré
+#     (smoke, collect-only…). verify.sh REMPLACE le repli pytest tests/ : la
+#     suite complète n'est alors jamais lancée par le gate. Il s'exécute dans
+#     le worktree propre (cwd), sans .venv ni fichiers ignorés : retrouver le
+#     checkout principal via `dirname "$(git rev-parse --git-common-dir)"`.
+#     Sa sortie est analysée comme un résumé pytest (« N passed… ») ; sans
+#     résumé, compteurs null et seul son code de sortie compte.
 # Les fichiers ignorés/non commités sont hors jeu par construction (le
 # compteur JSON les recense comme exclus).
 #
@@ -78,12 +88,30 @@ git worktree add --detach -q "$wt" "$target" 2>/dev/null || {
   exit 2
 }
 
-# ---- lint (si pyproject) : ruff check + format --check — bloquant
+# checkout PRINCIPAL : ses .venv/.testenv sont absents du worktree propre
+common_dir=$(git -C "$wt" rev-parse --git-common-dir 2>/dev/null) || common_dir=""
+if [ -n "$common_dir" ]; then
+  main_dir=$(dirname "$common_dir")
+else
+  main_dir="$PWD"
+fi
+
+# ---- lint (si pyproject) : ruff check + format --check — bloquant.
+# ruff du .venv du checkout principal (version épinglée par le dépôt) avant
+# celui du PATH : un ruff d'une autre version peut refuser un arbre que le
+# dépôt tient pour propre (faux échec bloquant — cas preclinilab, ruff
+# épinglé v0.17.7 vs 0.17.3 au PATH, run 2 du lot H).
 lint=absent
-if [ -f "$wt/pyproject.toml" ] && command -v ruff >/dev/null 2>&1; then
+ruff_cmd=""
+if [ -x "$main_dir/.venv/bin/ruff" ]; then
+  ruff_cmd="$main_dir/.venv/bin/ruff"
+elif command -v ruff >/dev/null 2>&1; then
+  ruff_cmd=ruff
+fi
+if [ -f "$wt/pyproject.toml" ] && [ -n "$ruff_cmd" ]; then
   lint=pass
-  (cd "$wt" && ruff check . >/dev/null 2>&1) || lint=fail
-  (cd "$wt" && ruff format --check . >/dev/null 2>&1) || lint=fail
+  (cd "$wt" && "$ruff_cmd" check . >/dev/null 2>&1) || lint=fail
+  (cd "$wt" && "$ruff_cmd" format --check . >/dev/null 2>&1) || lint=fail
 fi
 
 # ---- ty (si pyproject) : phase rapport — jamais bloquant
@@ -114,12 +142,6 @@ elif [ -d "$wt/tests" ]; then
   # Interprète pytest : venv du checkout PRINCIPAL (.testenv puis .venv —
   # absents du worktree propre), sinon PATH, sinon module python3, sinon uv
   # éphémère (--no-project : pas de pyproject garanti dans le worktree).
-  common_dir=$(git -C "$wt" rev-parse --git-common-dir 2>/dev/null) || common_dir=""
-  if [ -n "$common_dir" ]; then
-    main_dir=$(dirname "$common_dir")
-  else
-    main_dir="$PWD"
-  fi
   if [ -x "$main_dir/.testenv/bin/python" ]; then
     pytest_cmd="$main_dir/.testenv/bin/python -m pytest"
   elif [ -x "$main_dir/.venv/bin/python" ]; then

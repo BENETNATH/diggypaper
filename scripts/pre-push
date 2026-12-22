@@ -27,9 +27,24 @@
 #   G5 (§15) : branches locales fix/* avec des commits non atteignables
 #      depuis main → AVERTISSEMENT (non bloquant) : fusionner ou jeter.
 #   §8 (lot A) : check_commits.py --commit sur l'intervalle poussé (conservé).
+# Lot H (S1, spec 2026-12-22-harmonisation-outils) — harness: gates natifs :
+#   APRÈS tous les gates ci-dessus, ceux du dépôt (core.hooksPath=scripts
+#   désactive .git/hooks/ : sans ce chaînage, ils ne tourneraient plus) :
+#   1. .pre-commit-config.yaml + pre-commit appelable → stage pre-push sur
+#      l'intervalle poussé ;
+#   2. sinon .agents/checks/run-all.sh ;
+#   3. sinon rien. Hors HARNESS_GUARD_SKIP (gates du dépôt, pas du harnais).
 # Escape hatch documenté : HARNESS_GUARD_SKIP=1 git push (à n'utiliser qu'en
 # pleine conscience).
 fail=0
+
+# intervalle poussé : HEAD vs upstream (vide sans upstream — premier push)
+upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
+if [ -n "$upstream" ]; then
+  base=$(git merge-base HEAD "$upstream" 2>/dev/null || echo "")
+else
+  base=""
+fi
 
 # ---- G1 : aucun code non suivi / staged-non-commité au moment du push
 if [ "${HARNESS_GUARD_SKIP:-0}" != "1" ]; then
@@ -59,12 +74,6 @@ if [ "${HARNESS_GUARD_SKIP:-0}" != "1" ]; then
   fi
 
   # ---- G3/G4/§8 : vérifications de l'intervalle poussé
-  upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
-  if [ -n "$upstream" ]; then
-    base=$(git merge-base HEAD "$upstream" 2>/dev/null || echo "")
-  else
-    base=""
-  fi
   if [ -n "$base" ]; then
     for c in $(git rev-list "$base"..HEAD --reverse 2>/dev/null); do
       msg=$(git log -1 --format=%B "$c")
@@ -121,6 +130,37 @@ for d in . frontend; do
     (cd "$d" && npm run lint) || fail=1
   fi
 done
+
+# ---- Lot H (S1) : gates natifs du dépôt — après les gates G, qu'ils aient
+# échoué ou non (rapport complet) ; fail ne fait que passer à 1, jamais à 0.
+# Lanceur pre-commit : python du .venv du dépôt (comme le hook généré par
+# `pre-commit install`), sinon PATH. --from-ref/--to-ref obligatoires : sans
+# eux, pre-commit ne voit que les fichiers stagés (aucun au push) et SAUTE
+# tout hook non always_run — run-all.sh de preclinilab compris.
+pc=""
+if [ -x .venv/bin/python3 ] && .venv/bin/python3 -c 'import pre_commit' 2>/dev/null; then
+  pc=".venv/bin/python3 -m pre_commit"
+elif command -v pre-commit >/dev/null 2>&1; then
+  pc="pre-commit"
+fi
+if [ -f .pre-commit-config.yaml ] && [ -n "$pc" ]; then
+  echo "harness pre-push: gates natifs — pre-commit (stage pre-push)"
+  # $pc volontairement non quoté : « python -m pre_commit » = 3 mots
+  if [ -n "$base" ]; then
+    $pc run --hook-stage pre-push --show-diff-on-failure --from-ref "$base" --to-ref HEAD || fail=1
+  else
+    $pc run --hook-stage pre-push --show-diff-on-failure --all-files || fail=1
+  fi
+elif [ -f .agents/checks/run-all.sh ]; then
+  if [ -f .pre-commit-config.yaml ]; then
+    echo "harness pre-push: .pre-commit-config.yaml présent mais pre-commit introuvable (.venv ou PATH) — repli sur .agents/checks/run-all.sh" >&2
+  fi
+  echo "harness pre-push: gates natifs — .agents/checks/run-all.sh"
+  ./.agents/checks/run-all.sh || fail=1
+elif [ -f .pre-commit-config.yaml ]; then
+  echo "harness pre-push: .pre-commit-config.yaml présent mais pre-commit introuvable (.venv ou PATH) — gates natifs NON exécutés" >&2
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo "harness pre-push: un gate a échoué — corriger avant de pusher (le CI GitHub bloquerait le push)." >&2
   exit 1

@@ -3,4 +3,17 @@
 # Review gate : refuse tout commit dont un fichier staged n'a pas été vu
 # par la review (scripts/review.py record). Waiver user-only :
 # scripts/waive-review.sh (réservé à l'utilisateur).
-exec python3 "$(dirname "$0")/review.py" check
+#
+# Lot H (S1) — puis le stage « pre-commit » du framework pre-commit du dépôt
+# s'il a un .pre-commit-config.yaml : core.hooksPath=scripts désactive
+# .git/hooks/, sans ce chaînage ses hooks (ruff, detect-private-key, blocage
+# .env…) ne tourneraient plus. Lanceur : python du .venv du dépôt (comme le
+# hook généré par `pre-commit install`), sinon pre-commit du PATH.
+python3 "$(dirname "$0")/review.py" check || exit $?
+[ -f .pre-commit-config.yaml ] || exit 0
+if [ -x .venv/bin/python3 ] && .venv/bin/python3 -c 'import pre_commit' 2>/dev/null; then
+  exec .venv/bin/python3 -m pre_commit run --hook-stage pre-commit
+elif command -v pre-commit >/dev/null 2>&1; then
+  exec pre-commit run --hook-stage pre-commit
+fi
+echo "harness pre-commit : .pre-commit-config.yaml présent mais pre-commit introuvable (.venv ou PATH) — hooks du framework NON exécutés" >&2

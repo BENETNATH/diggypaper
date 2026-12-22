@@ -9,7 +9,11 @@
 # Par repo : dépôt git ? core.hooksPath=scripts ? fichiers gérés présents,
 # exécutables et IDENTIQUES au template (hash — un gate modifié sans commit
 # est signalé, cas tapitask) ? scripts/tests/ présent ?
-# Global (une fois) : plugin opencode installé, skill harness-dev synchronisé.
+# Lot H : gates natifs (.pre-commit-config.yaml, .agents/checks/run-all.sh)
+# chaînés par scripts/pre-push (FAIL sinon : hooksPath=scripts les désactive) ;
+# lanceur pre-commit trouvable ; adaptateur Claude Code (CLAUDE.md).
+# Global (une fois) : plugin opencode installé, skill harness-dev synchronisé,
+# template CLAUDE.md présent.
 # Sortie : OK / WARN / FAIL par ligne ; exit non nul si au moins un FAIL.
 set -u
 
@@ -18,8 +22,12 @@ template="${HARNESS_TEMPLATE:-$here/../repo/scripts}"
 if [ ! -d "$template" ]; then
   template=""
 fi
+claude_tpl=""
+if [ -n "$template" ] && [ -f "$template/../claude/CLAUDE.md.tmpl" ]; then
+  claude_tpl="$template/../claude/CLAUDE.md.tmpl"
+fi
 
-MANAGED="review.py check_commits.py pre-commit post-commit pre-push waive-review.sh verify_clean.sh prepare-commit-msg harness-doctor"
+MANAGED="review.py check_commits.py pre-commit post-commit pre-push commit-msg waive-review.sh verify_clean.sh prepare-commit-msg harness-doctor"
 
 oks=0
 warns=0
@@ -55,9 +63,39 @@ check_repo() {
   else
     bad "$repo : scripts/tests/ absent"
   fi
+  # ---- lot H (S1) : gates natifs du dépôt chaînés par le pre-push du harnais
+  # (l'identité au template est déjà couverte par le hash ci-dessus : ici, un
+  # pre-push ancien/non géré qui ne chaîne pas les gates natifs).
+  if [ "$hp" = "scripts" ] && { [ -f "$repo/.pre-commit-config.yaml" ] || [ -f "$repo/.agents/checks/run-all.sh" ]; }; then
+    if grep -q "harness: gates natifs" "$repo/scripts/pre-push" 2>/dev/null; then
+      ok "$repo : gates natifs chaînés par scripts/pre-push"
+    else
+      bad "$repo : gates natifs présents mais NON chaînés par scripts/pre-push — hooksPath=scripts les désactive (relancer init.sh)"
+    fi
+    if [ -f "$repo/.pre-commit-config.yaml" ] \
+      && ! { [ -x "$repo/.venv/bin/python3" ] && "$repo/.venv/bin/python3" -c 'import pre_commit' 2>/dev/null; } \
+      && ! command -v pre-commit >/dev/null 2>&1; then
+      warn "$repo : .pre-commit-config.yaml sans lanceur pre-commit (.venv ou PATH) — hooks du framework non exécutés"
+    fi
+  fi
+  # ---- lot H (S3) : adaptateur Claude Code
+  if [ ! -f "$repo/CLAUDE.md" ]; then
+    warn "$repo : CLAUDE.md absent — adaptateur Claude Code non installé (init.sh)"
+  elif ! grep -q "managed: harness" "$repo/CLAUDE.md"; then
+    ok "$repo : CLAUDE.md propre au dépôt (non géré, jamais surchargé)"
+  elif [ -n "$claude_tpl" ] && ! cmp -s "$repo/CLAUDE.md" "$claude_tpl"; then
+    warn "$repo : CLAUDE.md géré différent du template"
+  else
+    ok "$repo : CLAUDE.md géré par le harnais"
+  fi
 }
 
 check_global() {
+  if [ -n "$claude_tpl" ]; then
+    ok "template CLAUDE.md (adaptateur Claude Code) présent"
+  elif [ -n "$template" ]; then
+    warn "template CLAUDE.md absent ($template/../claude/CLAUDE.md.tmpl)"
+  fi
   oc="${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}"
   if [ -f "$oc/plugins/harness.js" ]; then
     ok "opencode : plugin harness.js installé"
